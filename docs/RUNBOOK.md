@@ -640,6 +640,10 @@ needs root.
   files to `/var/lib/radius-admin-helper/backups/<UTC ts>/` → installs them atomically →
   `systemctl restart freeradius` → waits ≤ 15 s for *active* and UDP 1812 → on failure
   restores the backup and restarts again (`rolled_back: true` in the result).
+* **Custom policy**: *Help and examples* on its page explains when it runs, what it can read
+  (`&control:Tmp-String-1` = how the login was checked, `&control:Tmp-String-0` = the chosen
+  VLAN), what Save refuses, and has examples to insert (session timeout for MAB, a VLAN for one
+  switch, a reject per SSID, a banner for device admins, an idle timeout).
 * **Switch admins and MAB devices are live immediately** (SQL) — no apply needed.
 * **Rollback** (admin role): Apply page → history → pick a backup id → Rollback. The
   helper keeps the newest 50 backups.

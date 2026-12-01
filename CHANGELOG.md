@@ -7,6 +7,14 @@ release, so previews sort after it.
 
 ## Unreleased
 
+### Added
+- **Help for the custom policy.** *Help and examples* on the Custom policy page opens a short
+  guide, one chapter at a time: what the policy is for and when to use a page instead, when it
+  runs, the attributes it can read (including how the login was checked and the chosen VLAN), an
+  unlang primer, ready-made examples with an *Insert* button, what Save refuses and why, the
+  save → validate → apply steps, and troubleshooting. Every example is checked by FreeRADIUS in
+  the test bench.
+
 ### Changed
 - **"License" spelled the American way throughout.** Pages, messages, documents, code and file
   names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
