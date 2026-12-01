@@ -798,7 +798,7 @@ CSV columns (header row required, exact names, any order tolerated by name):
   notice, sessions and time zone), Notifications (alert settings), Maintenance (updates, setup
   checklist). Those pages highlight the button and show an "All settings" link back. The
   "Live now" / "Needs Apply" badges are gone: pages whose changes need Apply (clients, client
-  import, RadSec listener, custom policy) show one note under the title (`m.apply_note()`).
+  import, RadSec listener, custom policy, remote MFA server form) show one note under the title (`m.apply_note()`).
 - **Console session limits in Settings** (admin + step-up): step-up window 1–60 min, idle timeout
   5–480 min, session length 1–24 h, stored in `ui.setting` (`stepup_minutes`,
   `session_idle_minutes`, `session_absolute_hours`); the config file values are the defaults.
