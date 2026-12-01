@@ -222,6 +222,54 @@
       });
     }
 
+    // Help book (custom policy page): one chapter at a time, contents list, previous/next,
+    // and Insert buttons that put a recipe into the editor at the cursor.
+    document.querySelectorAll("dialog[data-book]").forEach(function (book) {
+      var pages = book.querySelectorAll("[data-book-page]");
+      var links = book.querySelectorAll("[data-book-goto]");
+      var prev = book.querySelector("[data-book-prev]");
+      var next = book.querySelector("[data-book-next]");
+      var status = book.querySelector("[data-book-status]");
+      var scroller = book.querySelector(".help-book-pages");
+      var key = "ra-book-" + book.id, cur = 0;
+      var show = function (i, focus) {
+        cur = Math.max(0, Math.min(pages.length - 1, i));
+        pages.forEach(function (p, n) { p.hidden = n !== cur; });
+        links.forEach(function (a) {
+          if (+a.getAttribute("data-book-goto") === cur) a.setAttribute("aria-current", "page");
+          else a.removeAttribute("aria-current");
+        });
+        if (prev) prev.disabled = cur === 0;
+        if (next) next.disabled = cur === pages.length - 1;
+        if (status) status.textContent = "Page " + (cur + 1) + " of " + pages.length;
+        if (scroller) scroller.scrollTop = 0;
+        if (focus) { var h = pages[cur].querySelector("h3"); if (h) { h.tabIndex = -1; h.focus(); } }
+        try { window.sessionStorage.setItem(key, String(cur)); } catch (e) { /* private mode */ }
+      };
+      links.forEach(function (a) {
+        a.addEventListener("click", function () { show(+a.getAttribute("data-book-goto"), true); });
+      });
+      if (prev) prev.addEventListener("click", function () { show(cur - 1, true); });
+      if (next) next.addEventListener("click", function () { show(cur + 1, true); });
+      var start = 0;
+      try { start = parseInt(window.sessionStorage.getItem(key), 10) || 0; } catch (e) { /* private mode */ }
+      show(start, false);
+      var ed = document.querySelector("textarea.code-edit");
+      book.querySelectorAll("[data-insert-snippet]").forEach(function (btn) {
+        var src = document.getElementById(btn.getAttribute("data-insert-snippet"));
+        if (!ed || !src) { btn.hidden = true; return; }
+        btn.addEventListener("click", function () {
+          var text = src.textContent.replace(/^\n/, "");
+          var s = ed.selectionStart, t = ed.selectionEnd, v = ed.value;
+          if (s > 0 && v.charAt(s - 1) !== "\n") text = "\n" + text;
+          ed.value = v.slice(0, s) + text + v.slice(t);
+          ed.selectionStart = ed.selectionEnd = s + text.length;
+          book.close();
+          ed.focus();
+        });
+      });
+    });
+
     // Duo settings (SPEC section 29.3): Save first asks the server what saving would apply
     // (data-duo-preview: JSON, nothing is saved) and shows it in #duo-apply-dialog, whose buttons
     // submit the form with then=apply / apply_all / save. Without JavaScript, when the form has
