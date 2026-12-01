@@ -7,6 +7,19 @@ release, so previews sort after it.
 
 ## Unreleased
 
+### Changed
+- **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
+  provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
+  silently with whatever account the browser is already using. Re-confirming your identity for an
+  admin change still asks for the signed-in account's password.
+- **"License" spelled the American way throughout.** Pages, messages, documents, code and file
+  names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
+  stored by earlier releases are still read, license files issued earlier stay valid (and new ones
+  still work on earlier releases), `/settings/licence` redirects to `/settings/license`, and the
+  license page's history keeps earlier answers. Audit entries are now named `license.*`.
+
+## 0.3.1 - 2026-12-01
+
 ### Added
 - **Duo: send a test push.** Once Duo's settings are applied, an admin can send a Duo Push to a
   user from the Duo page and see whether it was approved, denied, not answered or the user is not
@@ -20,15 +33,6 @@ release, so previews sort after it.
   or as the default.
 
 ### Changed
-- **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
-  provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
-  silently with whatever account the browser is already using. Re-confirming your identity for an
-  admin change still asks for the signed-in account's password.
-- **"License" spelled the American way throughout.** Pages, messages, documents, code and file
-  names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
-  stored by earlier releases are still read, license files issued earlier stay valid (and new ones
-  still work on earlier releases), `/settings/licence` redirects to `/settings/license`, and the
-  license page's history keeps earlier answers. Audit entries are now named `license.*`.
 - **Preflight on its own checks this server's settings.** Run without `--admin-net`, it now
   takes the management subnet and portal name from the installed configuration instead of the
   example defaults, so it no longer reports a false "no local IPv4 address" failure on an
