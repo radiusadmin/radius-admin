@@ -63,9 +63,9 @@
 #   --skip-preflight        do not abort on preflight failures (not recommended)
 #   -y, --yes               do not ask for confirmation
 #
-# Licence: source available under the Business Source License 1.1 (LICENSE, LICENSING.md).
+# License: source available under the Business Source License 1.1 (LICENSE, LICENSING.md).
 # Free for personal use and organizations with fewer than 50 people; larger organizations get
-# a 60-day trial, then need a commercial licence. Nothing is locked either way.
+# a 60-day trial, then need a commercial license. Nothing is locked either way.
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -1701,5 +1701,5 @@ hdr "Done"
 if (( WARNINGS > 0 )); then say "  $WARNINGS warning(s) above -- review them."; fi
 say "  radius-admin is source available under the Business Source License 1.1 ($OPT/docs/LICENSING.md)."
 say "  Free for personal use and organizations with fewer than 50 people; record your case under"
-say "  Settings -> Licence. Nothing is locked either way."
+say "  Settings -> License. Nothing is locked either way."
 exit 0

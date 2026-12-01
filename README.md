@@ -9,7 +9,7 @@
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![FIPS mode](https://img.shields.io/badge/FIPS%20mode-optional-informational)
-[![licence](https://img.shields.io/badge/licence-BSL%201.1%20(source%20available)-blue)](LICENSING.md)
+[![license](https://img.shields.io/badge/license-BSL%201.1%20(source%20available)-blue)](LICENSING.md)
 ![made with love](https://img.shields.io/badge/made%20with-%E2%9D%A4%EF%B8%8F-red)
 
 **A secure web console for FreeRADIUS: 802.1X, MAB, RadSec and switch logins, managed in one place.**
@@ -218,33 +218,33 @@ Being a young project, some parts are still to come:
 - The bundled FreeRADIUS package is built for Ubuntu 24.04 (amd64); Debian 12 follows.
 - Vendor profiles: Cisco Catalyst 1200/1300 is the tested switch family today.
 
-## Licence
+## License
 
 Copyright © 2026 Collin Linde.
 
 radius-admin is **source available** under the [Business Source License 1.1](LICENSE). Every
-feature is in the same public code, with nothing locked behind a licence key.
+feature is in the same public code, with nothing locked behind a license key.
 
 - **Free** for personal use (home networks and labs), for organizations with **fewer than 50**
   people (employees and contractors, affiliates included), and for any organization during its
   first 60 days of production use. Testing, development and evaluation are always free.
-- **Organizations with 50 or more people need a commercial licence** for production use after
+- **Organizations with 50 or more people need a commercial license** for production use after
   the 60-day trial. So does running radius-admin for a customer that has 50 or more people.
 - Each version becomes available under the GNU Affero General Public License, version 3 or
   later, four years after it is published. Versions up to and including 0.2.5 are under the
   GNU AGPL already.
 
-Commercial licences are annual, per organization, by headcount: USD 1,000 (50–249 people),
+Commercial licenses are annual, per organization, by headcount: USD 1,000 (50–249 people),
 USD 4,000 (250–999), USD 10,000 (1,000–4,999), on request from 5,000. Every tier includes every
 feature and unlimited servers. These are list prices; deployments with special requirements are
 quoted individually. [LICENSING.md](LICENSING.md) explains how to count the
-headcount, the rules for service providers and how to get a licence. Questions, or a price that
+headcount, the rules for service providers and how to get a license. Questions, or a price that
 does not fit? E-mail licensing@radiusadmin.net; prices are open to discussion.
-radius-admin is provided WITHOUT ANY WARRANTY; see the licence for details.
+radius-admin is provided WITHOUT ANY WARRANTY; see the license for details.
 
 The release bundle also contains the `radius-admin-freeradius` package: FreeRADIUS, a separate
-program under its own licence (GNU GPL version 2 or later; parts under the LGPL). Its upstream
-source tarball and signature ship in the bundle's `packages/source/`, and its licence and
+program under its own license (GNU GPL version 2 or later; parts under the LGPL). Its upstream
+source tarball and signature ship in the bundle's `packages/source/`, and its license and
 copyright notices are installed with it under
 `/opt/radius-admin-freeradius/share/doc/radius-admin-freeradius/`. radius-admin runs and
 configures FreeRADIUS; it does not link to it.
