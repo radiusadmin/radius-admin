@@ -8,6 +8,10 @@ release, so previews sort after it.
 ## Unreleased
 
 ### Changed
+- **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
+  provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
+  silently with whatever account the browser is already using. Re-confirming your identity for an
+  admin change still asks for the signed-in account's password.
 - **"License" spelled the American way throughout.** Pages, messages, documents, code and file
   names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
   stored by earlier releases are still read, license files issued earlier stay valid (and new ones
