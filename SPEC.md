@@ -2127,8 +2127,8 @@ anything read-only, slow anything down, affect RADIUS, or contact a server.
 
 Built-in vendor profiles (section 26) can be corrected or added between releases: the project
 publishes a signed profiles catalog, and an admin accepts it on the server. This step adds the
-catalog format, the maintainer tool, verification in the app and storage; the download and the
-Device profiles page follow in the next steps. Nothing is ever used without an admin accepting it.
+catalog format, the maintainer tool, verification in the app, storage, the download and the
+publishing workflow; the Device profiles page follows in the next step. Nothing is ever used without an admin accepting it.
 
 - **Revisions.** `app/radius_admin/vendor_profiles/_catalog.json` (its name never matches a
   profile id) records `{"format": 1, "serial": N, "profiles": {id: {"revision", "sha256",
@@ -2175,6 +2175,22 @@ Device profiles page follow in the next steps. Nothing is ever used without an a
   (`vendors.choices(cat, keep=…)`); the profile list still shows them. A stored row that no longer
   validates is ignored, and a missing table (an upgrade whose sql phase has not run) counts as
   empty.
+- **Publishing** (`.github/workflows/profiles-catalog.yml`, started by hand on `main` only;
+  environment `release`). `tools/profiles/make-catalog.sh OUTDIR` (UPDATE_SIGNING_KEY; the key must
+  be P-384 and match `deploy/keys/update-signing.pem`, as for releases) runs `catalog.py check`,
+  builds, signs and verifies `vendor-profiles-catalog.json` + `.sig` and prints the serial. The
+  workflow uploads both (`--clobber`) to the GitHub release tagged `profiles-catalog` (created when
+  missing, never marked latest; the update check ignores it, its tag is not a version), after
+  refusing a serial lower than the published one and skipping an equal one.
+- **Download** (`updater.check_profiles`, run by `radius-admin-update-check.service` after the
+  release check, in the same sandbox; a failure of one does not stop the other). URL
+  `https://github.com/<update_repo>/releases/download/profiles-catalog/vendor-profiles-catalog.json`
+  and `.sig` (https only, ≤ 512 KiB / 1 KiB). Due once a day (as `notify`) while update checks are
+  `notify` or `auto`; while they are `off` only when an admin asked: `ui.profile_catalog.requested_at`
+  newer than `checked_at` (`profile_catalog.request_check`; the page then starts the unit with the
+  existing helper action `update_check`, no protocol change). The result goes through `receive`
+  (download), `checked_at`/`check_ok`/`check_error` record it, and audit `profile.catalog_check`
+  (actor "update check") records a received catalog (serial, issued, requested) or a failure.
 
 ## 33. Change (2026-12-01): directory (LDAP) connection managed in the portal
 

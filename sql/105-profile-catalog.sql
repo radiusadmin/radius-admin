@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS ui.profile_catalog (
 	signature	bytea,
 	source		text NOT NULL DEFAULT '' CHECK (source IN ('', 'download', 'import')),
 	fetched_at	timestamptz,
-	-- last check (download): result shown on the Device profiles page
+	-- an admin asked for a download (the update check service fetches it even when update
+	-- checks are off) and the last download attempt, shown on the Device profiles page
+	requested_at	timestamptz,
 	checked_at	timestamptz,
 	check_ok	boolean,
 	check_error	text NOT NULL DEFAULT '',

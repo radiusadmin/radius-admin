@@ -1586,6 +1586,43 @@ openssl dgst -sha384 -verify /usr/local/share/radius-admin/update-signing.pem \
 sha384sum radius-admin-<version>.tar.gz     # compare with bundle.sha384 in manifest.json
 ```
 
+### 9.4 Built-in device profiles between releases (signed profiles catalog)
+
+A new or corrected built-in device profile can reach servers without a radius-admin release
+(SPEC section 32). Servers download the catalog with their update check (once a day while update
+checks are on, or when an admin asks); nothing is used until an admin accepts it on the Device
+profiles page.
+
+**Maintainer.** A profile change lands like any other: a pull request to `dev` with its tests.
+The same pull request records the revision:
+
+```bash
+python3 tools/profiles/catalog.py update          # after changing or adding vendor_profiles/<id>.json
+```
+```bash
+python3 tools/profiles/catalog.py withdraw <id>   # a profile that should no longer be offered
+```
+
+Never remove a profile file; withdraw it. `catalog.py check` (CI) fails when the files and
+`vendor_profiles/_catalog.json` differ. To publish between releases, bring the change to `main`
+(with approval), then run **Actions → Profiles catalog → Run workflow** on `main`. It signs the
+catalog with the release key (environment `release`) and replaces the assets of the GitHub release
+`profiles-catalog`; it refuses another branch and a serial lower than the published one, and does
+nothing when the serial is already published. A server on a release that already ships the
+profile sees nothing new.
+
+**Check a catalog by hand:**
+
+```bash
+openssl dgst -sha384 -verify /usr/local/share/radius-admin/update-signing.pem \
+    -signature vendor-profiles-catalog.json.sig vendor-profiles-catalog.json
+```
+
+**On a server.** The update check log (`journalctl -u radius-admin-update-check`) has a
+`profiles catalog:` line for each run: received, already on this server, not newer, checked less
+than a day ago, update checks are off, or the reason a download or signature check failed. A
+proxy in `/etc/radius-admin/update.env` applies to this download too.
+
 ## 10. Rollback of the whole change
 
 ```bash

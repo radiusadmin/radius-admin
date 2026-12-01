@@ -1,0 +1,76 @@
+name: Profiles catalog
+
+# Publishes the signed profiles catalog (SPEC section 32): main's built-in device profiles,
+# signed with the release key (UPDATE_SIGNING_KEY, environment `release`), as the assets of a
+# fixed GitHub release tagged `profiles-catalog`, replacing the previous ones. Servers download
+# it with their update check and an admin accepts it on the Device profiles page, so a new or
+# corrected built-in profile does not need a radius-admin release. Started by hand only
+# (Actions -> Profiles catalog -> Run workflow on main); refuses any other branch, and a
+# serial that is not higher than the published one.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: profiles-catalog
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Signed profiles catalog
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: profiles-catalog
+      NAME: vendor-profiles-catalog.json
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and sign
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          serial=$(tools/profiles/make-catalog.sh "$RUNNER_TEMP/catalog")
+          [[ $serial =~ ^[0-9]{1,9}$ ]] || { echo "::error::no serial from make-catalog.sh"; exit 1; }
+          echo "SERIAL=$serial" >> "$GITHUB_ENV"
+      - name: Newer than the published catalog
+        id: newer
+        run: |
+          mkdir -p "$RUNNER_TEMP/published"
+          if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$NAME" \
+              --dir "$RUNNER_TEMP/published" 2>/dev/null; then
+            old=$(python3 -I -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["serial"]))' \
+                  "$RUNNER_TEMP/published/$NAME")
+          else
+            old=0
+          fi
+          echo "published serial $old, this one $SERIAL"
+          if (( SERIAL < old )); then
+            echo "::error::main's catalog serial $SERIAL is lower than the published $old"; exit 1
+          elif (( SERIAL == old )); then
+            echo "::notice::Catalog $SERIAL is already published; nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish
+        if: steps.newer.outputs.publish == 'true'
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+                --title "Device profiles catalog" \
+                --notes "Signed built-in device profiles. Servers download this with their update check (SPEC section 32); it is not a radius-admin build."
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+              "$RUNNER_TEMP/catalog/$NAME" "$RUNNER_TEMP/catalog/$NAME.sig"
+          echo "::notice::Published profiles catalog $SERIAL"

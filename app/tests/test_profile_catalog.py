@@ -278,3 +278,88 @@ def test_a_withdrawn_profile_cannot_become_the_default(app, browser, superconn, 
     r = browser.post("/settings", {"admin_subnet": "192.0.2.0/24", "default_vendor_profile": "generic-rfc",
                                    "banner_text": "This system is for authorized use only. Testing."})
     assert r.status_code == 400 and "Choose a device profile from the list." in browser.text(r)
+
+
+# ------------------------------------------------------------------ download (update check service)
+@pytest.fixture
+def fetch(conn, tmp_path, monkeypatch):
+    """check_profiles with GitHub replaced: returns (run, served, urls)."""
+    import datetime
+    from radius_admin import updater
+    pub = tmp_path / "update-signing.pem"
+    pub.write_bytes(PUB.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    cfg = {"update_repo": "example/radius-admin", "update_pubkey": str(pub)}
+    served, urls = {}, []
+
+    def http_get(url, limit, accept="application/json", dest=None, digest=None):
+        urls.append(url)
+        if url not in served:
+            raise updater.UpdateError("GitHub answered 404 Not Found")
+        assert len(served[url]) <= limit
+        return served[url]
+    monkeypatch.setattr(updater, "http_get", http_get)
+
+    def serve(*entries, key=KEY, **kw):
+        b = body_of(*entries, **kw)
+        s = sign(b, key)
+        base = "https://github.com/example/radius-admin/releases/download/profiles-catalog/"
+        served.update({base + "vendor-profiles-catalog.json": b, base + "vendor-profiles-catalog.json.sig": s})
+
+    t0 = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.timezone.utc)
+
+    def run(hours=0):
+        return updater.check_profiles(cfg, conn, utcnow=t0 + datetime.timedelta(hours=hours))
+    return run, serve, urls
+
+
+def _mode(conn, mode):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO ui.setting (key, value) VALUES ('update_mode', %s)"
+                    " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (mode,))
+
+
+def _audit(conn):
+    with conn.cursor() as cur:
+        cur.execute("SELECT success, detail FROM ui.audit_log WHERE action = 'profile.catalog_check' ORDER BY id")
+        return cur.fetchall()
+
+
+def test_download_once_a_day_while_update_checks_are_on(fetch, conn):
+    run, serve, urls = fetch
+    _mode(conn, "notify")
+    serve(entry())
+    assert "received" in run() and pc.state(conn)["serial"] == SHIPPED + 1
+    assert pc.state(conn)["source"] == "download" and pc.state(conn)["check_ok"] is True
+    assert _audit(conn)[-1] == (True, {"serial": SHIPPED + 1, "issued": "2026-12-01T00:00:00Z", "requested": False})
+    n = len(urls)
+    assert "less than a day" in run(hours=5) and len(urls) == n
+    assert "already on this server" in run(hours=24) and len(urls) == n + 2
+    # nothing is used before an admin accepts
+    assert vendors.catalog(conn)["cisco-c1300"] == vendors.builtin("cisco-c1300")
+
+
+def test_off_means_no_download_unless_an_admin_asks(fetch, conn):
+    run, serve, urls = fetch
+    _mode(conn, "off")
+    serve(entry())
+    assert "off" in run() and urls == []
+    import datetime
+    pc.request_check(conn=conn, now=datetime.datetime(2026, 12, 1, 12, 30, tzinfo=datetime.timezone.utc))
+    assert "received" in run(hours=1) and urls
+    assert _audit(conn)[-1][1]["requested"] is True
+    # the request was answered: no second download
+    n = len(urls)
+    assert "off" in run(hours=2) and len(urls) == n
+
+
+def test_a_failed_download_is_recorded(fetch, conn):
+    run, serve, urls = fetch
+    _mode(conn, "notify")
+    assert "check failed" in run()
+    st = pc.state(conn)
+    assert st["check_ok"] is False and "404" in st["check_error"] and st["serial"] is None
+    assert _audit(conn)[-1][0] is False
+    # a catalog signed with another key is refused and not kept
+    serve(entry(), key=ec.generate_private_key(ec.SECP384R1()))
+    assert "signature" in run(hours=25)
+    assert pc.state(conn)["serial"] is None and "signature" in pc.state(conn)["check_error"]

@@ -189,7 +189,7 @@ def state(conn=None):
     row = db.query_one_optional("SELECT * FROM ui.profile_catalog WHERE id = 1", conn=conn)
     if row is None:
         return {"serial": None, "body": None, "signature": None, "source": "", "fetched_at": None,
-                "checked_at": None, "check_ok": None, "check_error": "", "accepted_serial": 0,
+                "requested_at": None, "checked_at": None, "check_ok": None, "check_error": "", "accepted_serial": 0,
                 "accepted_at": None, "accepted_by": ""}
     row = dict(row)
     if row["signature"] is not None:
@@ -281,3 +281,10 @@ def accept(pubkey, serial, actor, conn=None, installed_version="", now=None):
     if n != 1:                          # another admin accepted in the meantime: the caller rolls back
         raise CatalogError("The catalog was accepted by someone else in the meantime.")
     return applied
+
+
+def request_check(conn=None, now=None):
+    """Record that an admin asked for a download now (the caller starts the update check unit)."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    db.execute("""INSERT INTO ui.profile_catalog (id, requested_at) VALUES (1, %s)
+                  ON CONFLICT (id) DO UPDATE SET requested_at = EXCLUDED.requested_at""", (now,), conn=conn)

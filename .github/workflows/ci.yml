@@ -33,7 +33,7 @@ jobs:
           sudo apt-get install -y -q shellcheck >/dev/null
           shellcheck -S warning deploy/*.sh tests/freeradius/*.sh tests/migration/*.sh \
               tests/installer/*.sh tests/package/*.sh tests/release/*.sh tests/ci/*.sh tools/*.sh tools/ci/*.sh \
-              tools/lib/*.sh tools/package/*.sh tools/release/*.sh integrations/*/*.sh
+              tools/lib/*.sh tools/package/*.sh tools/profiles/*.sh tools/release/*.sh integrations/*/*.sh
       - name: Site-data scan
         env:
           SITE_TERMS_CONTENT: ${{ secrets.SITE_TERMS }}
