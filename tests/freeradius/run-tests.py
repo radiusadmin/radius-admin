@@ -1273,6 +1273,9 @@ def ldap_tls_cases(prefix, bench, raddb):
 # ----------------------------------------------------------------------------- directory
 BIND_DN = "CN=RADIUS LDAP Bind,OU=Service Accounts,DC=example,DC=net"
 QUOTE_PW = "Test-Bind'Pw with quote-1"     # the portal writes it as 'Test-Bind\'Pw ...'
+# plain-LDAP port of the bench slapd for StartTLS: not 389, where a runner's own slapd (the
+# Ubuntu package starts one) may already listen
+STARTTLS_PORT = 3389
 
 
 def helper_module():
@@ -1298,7 +1301,7 @@ def set_bind_password(bench, pw):
 
 def directory_cases(eapol_test, bench, prefix, raddb):
     """The directory connection as the portal writes it (SPEC section 33): the helper's rewrite of
-    mods-available/ldap with StartTLS on port 389 (slapd refuses binds without TLS), a first server
+    mods-available/ldap with StartTLS on port 3389 (slapd refuses binds without TLS), a first server
     that is down (rlm_ldap moves on to the second), and a bind password with a quote. FreeRADIUS
     must start, bind and look up groups; the helper's own login test must agree."""
     h = helper_module()
@@ -1310,14 +1313,18 @@ def directory_cases(eapol_test, bench, prefix, raddb):
     main_ = cl.section("ldap")
     d = h.check_directory_doc({
         "format": 1, "enabled": True, "transport": "starttls",
-        "servers": [{"host": "127.0.0.1", "port": 1}, {"host": "dc01.example.net", "port": 389}],
+        "servers": [{"host": "127.0.0.1", "port": 1}, {"host": "dc01.example.net", "port": STARTTLS_PORT}],
         "identity": BIND_DN, "password": QUOTE_PW, "base_dn": cl.value(main_, "base_dn"),
         "ca": {"mode": "keep"}, "net_timeout": 2, "res_timeout": 10})
     rad = None
     try:
         set_bind_password(bench, QUOTE_PW)
         # "security tls=1": binds and searches only over TLS, so a missing StartTLS fails
-        restart_slapd(bench, ["security tls=1"], urls=SLAPD_URL + " ldap://127.0.0.1:389/")
+        try:
+            restart_slapd(bench, ["security tls=1"], urls=SLAPD_URL + " ldap://127.0.0.1:%d/" % STARTTLS_PORT)
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            record("DIRECTORY (portal): slapd with a StartTLS listener on %d starts" % STARTTLS_PORT, False, str(e))
+            return
         with open(ldap, "w") as fh:
             fh.write(h.render_ldap(orig, d, "/etc/ssl/certs"))
         os.chown(ldap, st.st_uid, st.st_gid)
