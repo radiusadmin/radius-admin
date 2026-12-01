@@ -2123,6 +2123,59 @@ anything read-only, slow anything down, affect RADIUS, or contact a server.
   `LICENCE_HOME`, or `…/licence-signing` while only that folder exists) holds the
   private key (0600), `register.json` and `issued/<id>.json`, never the repository.
 
+## 32. Change (2026-12-01): built-in device profiles from a signed catalog
+
+Built-in vendor profiles (section 26) can be corrected or added between releases: the project
+publishes a signed profiles catalog, and an admin accepts it on the server. This step adds the
+catalog format, the maintainer tool, verification in the app and storage; the download and the
+Device profiles page follow in the next steps. Nothing is ever used without an admin accepting it.
+
+- **Revisions.** `app/radius_admin/vendor_profiles/_catalog.json` (its name never matches a
+  profile id) records `{"format": 1, "serial": N, "profiles": {id: {"revision", "sha256",
+  "withdrawn"?, "min_radius_admin"?}}}` for the shipped files; `sha256` is over the validated
+  document (`vendors.canonical`: sorted keys, no spaces), so reformatting a file is not a change.
+  Edited only with `tools/profiles/catalog.py`: `update` (a changed or new file raises its
+  revision, from 1), `withdraw ID`, `min-version ID X.Y.Z`; every change raises `serial`; `check`
+  fails when the index and the files differ or a file was removed (CI runs it). A profile file is
+  never removed; it is withdrawn.
+- **Catalog** (`vendor-profiles-catalog.json`, built by `catalog.py build OUT [--issued T]`):
+  `{"format": 1, "serial": N, "issued": "YYYY-MM-DDTHH:MM:SSZ", "profiles": [{"id", "revision",
+  "withdrawn", "min_radius_admin"?, "doc"}]}`, `doc` in profile format 1 exactly as `validate()`
+  returns it. Signed like releases and the integrations catalog: ECDSA P-384 over the file,
+  SHA-384, DER (`openssl dgst -sha384 -sign`, `catalog.py sign` / `verify`), with the update key.
+- **Verification** (`radius_admin.profile_catalog`, in the app: the result is only data, and
+  FreeRADIUS sees a profile only through Apply). Public key: app config `update_pubkey` (default
+  `/usr/local/share/radius-admin/update-signing.pem`, installed by the installer; must be P-384).
+  Order: size (≤ 512 KiB, signature ≤ 1 KiB), signature over the bytes as received, JSON, exactly
+  the four top-level fields, valid serial (≥ 1) and issue time, ≤ 200 entries, each entry's fields
+  (no unknown ones), id, revision (≥ 1), withdrawn (bool), `min_radius_admin` (X.Y.Z), no id twice;
+  every `doc` through `vendors.validate()` and naming the entry's id. One invalid entry refuses the
+  whole catalog.
+- **Storage** (`sql/105-profile-catalog.sql`, additive). `ui.profile_catalog` (one row): the newest
+  verified catalog received (`serial`, `body` as received, `signature`, `source` download|import,
+  `fetched_at`), the last download result (`checked_at`, `check_ok`, `check_error`) and what an
+  admin accepted (`accepted_serial`, `accepted_at`, `accepted_by`). A catalog is kept only when
+  its serial is higher than the kept one, the accepted one and the shipped index's; the same serial
+  with other bytes is refused. `ui.vendor_profile_builtin (id PK, revision, withdrawn, doc,
+  catalog_serial, accepted_at, accepted_by)`: the accepted profiles. The app role has SELECT,
+  INSERT, UPDATE (and DELETE on the profiles).
+- **Review and accept** (`pending`, `changes`, `accept`). The kept catalog is verified again before
+  it is shown or accepted. Each entry is `new`, `changed` (with a field-by-field diff),
+  `withdrawn`, `unchanged` (revision not higher than the one in use), `skipped` (its
+  `min_radius_admin` is newer than the installed build) or `conflict` (a custom profile has the id;
+  not imported), with the number of clients using it. Accepting names the serial that was reviewed
+  (a newer one in the meantime is refused), stores the new, changed and withdrawn entries and
+  records the serial; a concurrent accept is refused.
+- **Precedence** (`vendors.catalog(conn)`, used everywhere profiles are looked up). Per built-in
+  id, the accepted copy is used when its revision is higher than the shipped one, else the shipped
+  file: a release that ships a newer revision replaces an older accepted copy. Ids only the catalog
+  has are built-in profiles too (`Catalog.builtin`; `vendors.is_builtin(pid, cat)`): custom
+  profiles cannot take them, and they are not labelled "(custom)". Withdrawn profiles
+  (`Catalog.withdrawn`) stay usable by the clients that name them, but are no longer offered
+  (`vendors.choices(cat, keep=…)`); the profile list still shows them. A stored row that no longer
+  validates is ignored, and a missing table (an upgrade whose sql phase has not run) counts as
+  empty.
+
 ## 33. Change (2026-12-01): directory (LDAP) connection managed in the portal
 
 Page **Directory** (`/directory/`, Settings → RADIUS and switches; every role can open it, only
@@ -2214,4 +2267,3 @@ res_timeout, require_cert}` (never the password). `ldap_test {"directory": <the 
 (the live ldap_user lines replace the template's reference), the three timeouts of each section's
 `options { }`, and as before identity, base_dn, port, password and the TLS settings;
 `ldap_bind_try` reads `\'` in quoted values and uses `-ZZ` with `start_tls = yes`.
-

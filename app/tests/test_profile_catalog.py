@@ -1,0 +1,280 @@
+"""The signed profiles catalog (radius_admin.profile_catalog, SPEC section 32): signature and
+format checks, the serial ratchet, what accepting would change, and the precedence of accepted
+built-in profiles over the shipped files (vendors.catalog)."""
+import copy
+import json
+
+import psycopg2
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from conftest import APP_DSN
+from radius_admin import profile_catalog as pc
+from radius_admin import vendors
+from radius_admin.profile_catalog import CatalogError
+
+KEY = ec.generate_private_key(ec.SECP384R1())
+PUB = KEY.public_key()
+SHIPPED = vendors.shipped_index()["serial"]
+
+
+def sign(body, key=KEY):
+    return key.sign(body, ec.ECDSA(hashes.SHA384()))
+
+
+def profile(pid="cisco-c1300", **changes):
+    p = copy.deepcopy(vendors.builtin(pid)) if pid in vendors.builtin_ids() else \
+        dict(copy.deepcopy(vendors.builtin("generic-rfc")), id=pid, label=pid.title())
+    p.update(changes)
+    return p
+
+
+def entry(pid="cisco-c1300", revision=2, withdrawn=False, doc=None, **extra):
+    return dict({"id": pid, "revision": revision, "withdrawn": withdrawn, "doc": doc or profile(pid)}, **extra)
+
+
+def body_of(*entries, serial=None, **top):
+    cat = dict({"format": 1, "serial": SHIPPED + 1 if serial is None else serial,
+                "issued": "2026-12-01T00:00:00Z", "profiles": list(entries)}, **top)
+    return json.dumps(cat, sort_keys=True).encode()
+
+
+def signed(*entries, **kw):
+    b = body_of(*entries, **kw)
+    return b, sign(b)
+
+
+# ------------------------------------------------------------------ parse (no database)
+def test_a_signed_catalog_parses():
+    b, s = signed(entry(), entry("new-ap", revision=1))
+    cat = pc.parse(b, s, PUB)
+    assert cat["serial"] == SHIPPED + 1 and sorted(cat["profiles"]) == ["cisco-c1300", "new-ap"]
+    assert cat["profiles"]["new-ap"]["doc"] == vendors.validate(profile("new-ap"))
+    assert cat["profiles"]["cisco-c1300"]["min_radius_admin"] == ""
+
+
+def test_the_signature_is_checked_before_anything_else():
+    b, s = signed(entry())
+    with pytest.raises(CatalogError, match="signature"):
+        pc.parse(b + b" ", s, PUB)                      # one byte more
+    with pytest.raises(CatalogError, match="signature"):
+        pc.parse(b, sign(b, ec.generate_private_key(ec.SECP384R1())), PUB)   # another key
+    with pytest.raises(CatalogError, match="signature"):
+        pc.parse(b"not json", sign(b"x"), PUB)          # not JSON, but the signature fails first
+    with pytest.raises(CatalogError, match="no signature"):
+        pc.parse(b, b"", PUB)
+    with pytest.raises(CatalogError, match="larger"):
+        pc.parse(b"x" * (pc.MAX_BODY + 1), s, PUB)
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda c: c.update(format=2), "format"),
+    (lambda c: c.update(format=True), "format"),
+    (lambda c: c.update(extra=1), "unknown or missing"),
+    (lambda c: c.update(serial=0), "serial"),
+    (lambda c: c.update(serial="5"), "serial"),
+    (lambda c: c.update(issued="yesterday"), "issue time"),
+    (lambda c: c["profiles"].append(c["profiles"][0]), "listed twice"),
+    (lambda c: c["profiles"][0].update(id="../x"), "valid profile id"),
+    (lambda c: c["profiles"][0].update(revision=0), "revision"),
+    (lambda c: c["profiles"][0].update(withdrawn="no"), "withdrawn"),
+    (lambda c: c["profiles"][0].update(min_radius_admin="0.4"), "min_radius_admin"),
+    (lambda c: c["profiles"][0].update(note="x"), "unknown or missing"),
+    (lambda c: c["profiles"][0]["doc"].update(id="cisco-iosxe"), "another id"),
+    # a document the validator refuses makes the whole catalog invalid
+    (lambda c: c["profiles"][0]["doc"]["reply"]["vlan"].append(
+        {"attr": "Auth-Type", "op": ":=", "value": "Accept"}), "cannot be set"),
+    (lambda c: c["profiles"][0]["doc"]["reply"]["vlan"].append(
+        {"attr": "Reply-Message", "op": ":=", "value": "%{exec:/bin/sh}"}), "printable"),
+])
+def test_invalid_catalogs_are_refused(mutate, message):
+    cat = json.loads(body_of(entry(), entry("cisco-iosxe")))
+    mutate(cat)
+    b = json.dumps(cat).encode()
+    with pytest.raises(CatalogError, match=message):
+        pc.parse(b, sign(b), PUB)
+
+
+def test_field_diff():
+    a = profile()
+    b = copy.deepcopy(a)
+    b["coa"]["port"] = 3799
+    b["reply"]["admin_full"].append({"attr": "Service-Type", "op": ":=", "value": "Administrative-User"})
+    d = dict((k, (x, y)) for k, x, y in pc.field_diff(a, b))
+    assert d["coa.port"] == (1700, 3799)
+    assert d["reply.admin_full[1].attr"] == (None, "Service-Type")
+    assert pc.field_diff(a, copy.deepcopy(a)) == []
+
+
+def test_load_pubkey(tmp_path):
+    p = tmp_path / "k.pem"
+    p.write_bytes(PUB.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    assert pc.load_pubkey(str(p)).public_numbers() == PUB.public_numbers()
+    with pytest.raises(CatalogError, match="no update signing key"):
+        pc.load_pubkey(str(tmp_path / "missing.pem"))
+    p256 = ec.generate_private_key(ec.SECP256R1()).public_key()
+    p.write_bytes(p256.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    with pytest.raises(CatalogError, match="P-384"):
+        pc.load_pubkey(str(p))
+
+
+# ------------------------------------------------------------------ with the database
+@pytest.fixture
+def conn(clean_db):
+    c = psycopg2.connect(APP_DSN)
+    yield c
+    c.rollback()
+    c.close()
+
+
+def receive(conn, *entries, **kw):
+    b, s = signed(*entries, **kw)
+    return pc.receive(b, s, PUB, "download", conn=conn)
+
+
+def test_receive_keeps_only_a_newer_serial(conn):
+    cat, kept, msg = receive(conn, entry())
+    assert kept and pc.state(conn)["serial"] == SHIPPED + 1
+    # the same catalog again: nothing to do
+    assert receive(conn, entry())[1] is False
+    # a different catalog with the same serial is refused (it should have had a new serial)
+    with pytest.raises(CatalogError, match="different catalog"):
+        receive(conn, entry(revision=3))
+    # an older serial is ignored: the newer one stays
+    _, kept, msg = receive(conn, entry(revision=1), serial=SHIPPED)
+    assert not kept and "not newer" in msg and pc.state(conn)["serial"] == SHIPPED + 1
+
+
+def test_a_catalog_no_newer_than_the_shipped_one_brings_nothing(conn):
+    if SHIPPED < 1:
+        pytest.skip("no shipped index")
+    _, kept, msg = receive(conn, entry(revision=9), serial=SHIPPED)
+    assert not kept and "not newer" in msg and pc.state(conn)["serial"] is None
+    assert pc.pending(PUB, conn) == (None, [])
+
+
+def test_changes_and_accept(conn):
+    changed = profile()
+    changed["coa"]["port"] = 3799
+    receive(conn, entry(doc=changed, revision=vendors.shipped_revision("cisco-c1300") + 1),
+            entry("cisco-iosxe", revision=vendors.shipped_revision("cisco-iosxe")),     # same revision
+            entry("new-ap", revision=1),
+            entry("generic-rfc", revision=vendors.shipped_revision("generic-rfc") + 1, withdrawn=True))
+    cat, items = pc.pending(PUB, conn, usage={"cisco-c1300": 4})
+    kinds = {i["id"]: i["kind"] for i in items}
+    assert kinds == {"cisco-c1300": "changed", "cisco-iosxe": "unchanged", "new-ap": "new", "generic-rfc": "withdrawn"}
+    c1300 = next(i for i in items if i["id"] == "cisco-c1300")
+    assert c1300["clients"] == 4 and ("coa.port", 1700, 3799) in c1300["diff"]
+
+    # nothing is used before an admin accepts
+    assert vendors.catalog(conn)["cisco-c1300"]["coa"]["port"] == 1700
+    assert "new-ap" not in vendors.catalog(conn)
+
+    with pytest.raises(CatalogError, match="changed since"):
+        pc.accept(PUB, cat["serial"] + 1, "admin", conn=conn)
+    applied = pc.accept(PUB, cat["serial"], "admin", conn=conn)
+    assert sorted(i["id"] for i in applied) == ["cisco-c1300", "generic-rfc", "new-ap"]
+    st = pc.state(conn)
+    assert st["accepted_serial"] == cat["serial"] and st["accepted_by"] == "admin"
+
+    cat2 = vendors.catalog(conn)
+    assert cat2["cisco-c1300"]["coa"]["port"] == 3799
+    assert vendors.is_builtin("new-ap", cat2) and not vendors.is_builtin("new-ap")
+    assert cat2.withdrawn == {"generic-rfc"}
+    ids = [c[0] for c in vendors.choices(cat2)]
+    assert "generic-rfc" not in ids and "new-ap" in ids
+    assert "generic-rfc" in [c[0] for c in vendors.choices(cat2, keep="generic-rfc")]
+    assert ("new-ap", "New-Ap", "unverified") in vendors.choices(cat2)   # built in: no "(custom)"
+    # accepted: nothing pending any more, and accepting again is refused
+    assert pc.pending(PUB, conn) == (None, [])
+    with pytest.raises(CatalogError, match="no newer"):
+        pc.accept(PUB, cat["serial"], "admin", conn=conn)
+
+
+def test_a_custom_profile_with_the_same_id_is_not_replaced(conn):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO ui.vendor_profile (id, doc) VALUES ('lab-ap', %s)",
+                    (json.dumps(dict(profile("lab-ap"), status="unverified")),))
+    receive(conn, entry("lab-ap", revision=1))
+    cat, items = pc.pending(PUB, conn)
+    assert items[0]["kind"] == "conflict"
+    assert pc.accept(PUB, cat["serial"], "admin", conn=conn) == []
+    assert not vendors.is_builtin("lab-ap", vendors.catalog(conn))
+
+
+def test_min_radius_admin_skips_a_profile_on_older_releases(conn):
+    receive(conn, entry("new-ap", revision=1, min_radius_admin="9.0.0"))
+    _, items = pc.pending(PUB, conn, installed_version="0.3.2")
+    assert items[0]["kind"] == "skipped" and "9.0.0" in items[0]["reason"]
+    _, items = pc.pending(PUB, conn, installed_version="9.1.0")
+    assert items[0]["kind"] == "new"
+
+
+def test_a_shipped_higher_revision_wins_over_a_stored_copy(conn, monkeypatch):
+    changed = profile()
+    changed["coa"]["port"] = 3799
+    receive(conn, entry(doc=changed, revision=vendors.shipped_revision("cisco-c1300") + 1))
+    pc.accept(PUB, SHIPPED + 1, "admin", conn=conn)
+    assert vendors.catalog(conn)["cisco-c1300"]["coa"]["port"] == 3799
+    # a package upgrade ships revision +5 of the file: the shipped file is used again
+    rev = vendors.shipped_revision("cisco-c1300")
+    monkeypatch.setattr(vendors, "shipped_revision", lambda pid: rev + 5)
+    assert vendors.catalog(conn)["cisco-c1300"]["coa"]["port"] == 1700
+
+
+def test_a_stored_row_that_no_longer_validates_is_ignored(conn):
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO ui.vendor_profile_builtin (id, revision, doc, catalog_serial)"
+                    " VALUES ('cisco-c1300', 99, %s, 1)", (json.dumps({"id": "cisco-c1300", "format": 1}),))
+    assert vendors.catalog(conn)["cisco-c1300"] == vendors.builtin("cisco-c1300")
+
+
+def test_the_kept_catalog_is_verified_again(conn):
+    receive(conn, entry())
+    with pytest.raises(CatalogError, match="signature"):
+        pc.pending(ec.generate_private_key(ec.SECP384R1()).public_key(), conn)
+
+
+# ------------------------------------------------------------------ withdrawn profiles in the portal
+def _withdraw_generic(superconn):
+    doc = json.dumps(vendors.builtin("generic-rfc"), sort_keys=True)
+    with superconn.cursor() as cur:
+        cur.execute("INSERT INTO ui.vendor_profile_builtin (id, revision, withdrawn, doc, catalog_serial)"
+                    " VALUES ('generic-rfc', %s, true, %s, 99)", (vendors.shipped_revision("generic-rfc") + 1, doc))
+
+
+def test_a_withdrawn_profile_stays_only_where_it_is_used(app, browser, superconn, logged_in):
+    import re
+    from test_operations import q
+    logged_in("operator")
+    r = browser.post("/clients/new", {"name": "ap-1", "ipaddr": "192.0.2.31", "secret_mode": "set",
+                                      "secret": "Plaintext-Key-0031-abcdef", "vendor_profile": "generic-rfc",
+                                      "enabled": "1"}, csrf_page="/clients/new")
+    assert r.status_code in (200, 302)
+    cid = q(superconn, "SELECT id FROM ui.radius_client WHERE name = 'ap-1'")[0][0]
+    _withdraw_generic(superconn)
+    # not offered for a new client, and refused when posted anyway
+    assert 'value="generic-rfc"' not in browser.text(browser.get("/clients/new"))
+    r = browser.post("/clients/new", {"name": "ap-2", "ipaddr": "192.0.2.32", "secret_mode": "generate",
+                                      "vendor_profile": "generic-rfc", "enabled": "1"}, csrf_page="/clients/new")
+    assert "Choose a device profile from the list." in browser.text(r)
+    # the client that uses it keeps it, and can be saved unchanged
+    t = browser.text(browser.get("/clients/%d/edit" % cid))
+    assert re.search(r'<option value="generic-rfc" selected', t)
+    r = browser.post("/clients/%d/edit" % cid, {"name": "ap-1", "ipaddr": "192.0.2.31", "secret_mode": "keep",
+                                                 "vendor_profile": "generic-rfc", "enabled": "1",
+                                                 "description": "still here"}, csrf_page="/clients/%d/edit" % cid)
+    assert r.status_code == 302, browser.text(r)[:2000]
+    # the profile list still shows it
+    assert "Generic (RFC standard attributes)" in browser.text(browser.get("/profiles/"))
+
+
+def test_a_withdrawn_profile_cannot_become_the_default(app, browser, superconn, logged_in):
+    logged_in("admin")
+    assert 'value="generic-rfc"' in browser.text(browser.get("/settings"))
+    _withdraw_generic(superconn)
+    assert 'value="generic-rfc"' not in browser.text(browser.get("/settings"))
+    r = browser.post("/settings", {"admin_subnet": "192.0.2.0/24", "default_vendor_profile": "generic-rfc",
+                                   "banner_text": "This system is for authorized use only. Testing."})
+    assert r.status_code == 400 and "Choose a device profile from the list." in browser.text(r)

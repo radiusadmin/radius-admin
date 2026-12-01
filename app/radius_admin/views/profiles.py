@@ -32,8 +32,8 @@ def _usage():
     return {r["id"]: r["n"] for r in rows}, default_id
 
 
-def _get(pid):
-    p = vendors.catalog().get(pid)
+def _get(pid, cat=None):
+    p = (cat if cat is not None else vendors.catalog()).get(pid)
     if p is None:
         abort(404)
     return p
@@ -56,7 +56,7 @@ def _dictionary():
 
 def _check(profile, errors):
     """Built-in id and dictionary checks shared by the form and the import."""
-    if vendors.is_builtin(profile["id"]):
+    if vendors.is_builtin(profile["id"], vendors.catalog()):
         errors["id"] = "%s is the id of a built-in profile; choose another." % profile["id"]
     names = _dictionary()
     for field, attr in vendors.unknown_attributes(profile, names) if names else ():
@@ -96,9 +96,9 @@ def _saved_message(pid):
     return "Profile %s saved. Choose it for a client (Clients → edit) to use it." % pid
 
 
-def _report_url(profile):
+def _report_url(profile, cat):
     """Where to report a problem with a built-in profile (GitHub issue form)."""
-    if not vendors.is_builtin(profile["id"]):
+    if not vendors.is_builtin(profile["id"], cat):
         return None
     try:
         version = versions.installed(cfg()["build_file"])["version"]
@@ -116,8 +116,9 @@ def _audit_detail(profile, **extra):
 def index():
     cat = vendors.catalog()
     used, default_id = _usage()
-    rows = [{"p": cat[pid], "builtin": vendors.is_builtin(pid), "used": used.get(pid, 0), "default": pid == default_id,
-             "report_url": _report_url(cat[pid])} for pid, _, _ in vendors.choices(cat)]
+    rows = [{"p": cat[pid], "builtin": vendors.is_builtin(pid, cat), "used": used.get(pid, 0),
+             "default": pid == default_id, "withdrawn": pid in cat.withdrawn, "report_url": _report_url(cat[pid], cat)}
+            for pid, _, _ in vendors.choices(cat, all_profiles=True)]
     return render_template("profiles/index.html", rows=rows)
 
 
@@ -153,12 +154,13 @@ def new():
 @bp.route("/<pid>", methods=["GET", "POST"])
 @login_required
 def view(pid):
-    profile = _get(pid)
-    builtin = vendors.is_builtin(pid)
+    cat = vendors.catalog()
+    profile = _get(pid, cat)
+    builtin = vendors.is_builtin(pid, cat)
     editable = not builtin and has_role("admin")
     used, default_id = _usage()
     ctx = {"is_new": False, "editable": editable, "builtin": builtin, "profile": profile,
-           "used": used.get(pid, 0), "is_default": pid == default_id, "report_url": _report_url(profile)}
+           "used": used.get(pid, 0), "is_default": pid == default_id, "report_url": _report_url(profile, cat)}
     if request.method == "GET":
         if editable and not g.session.get("stepup_ok"):
             return redirect(url_for("auth.stepup", next=request.path))
@@ -191,7 +193,8 @@ def view(pid):
 @bp.route("/<pid>/delete", methods=["POST"])
 @role_required("admin")
 def delete(pid):
-    if vendors.is_builtin(pid) or pid not in vendors.custom_profiles():
+    cat = vendors.catalog()
+    if pid not in cat or vendors.is_builtin(pid, cat):
         abort(404)
     if not g.session.get("stepup_ok"):
         flash("Confirm your identity, then delete the profile again.", "info")
