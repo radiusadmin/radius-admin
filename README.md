@@ -67,6 +67,9 @@ automatically if FreeRADIUS does not come back up.
 - Certificates in the console: the 802.1X server certificate, the CA for client certificates, OCSP
   for EAP-TLS and the portal's HTTPS certificate. Upload them, or make the key and request on the
   server; they are installed with Apply and rolled back if FreeRADIUS or the portal does not take them.
+- Directory settings in the console: LDAP servers in failover order, LDAPS or StartTLS (never
+  unencrypted), bind account and password, search base and the directory's CA, with a connection
+  test; the server logs in to the directory before it installs a change.
 
 **Operations**
 - Dashboard, live sessions, and change of authorization (disconnect, re-authenticate, bounce port).

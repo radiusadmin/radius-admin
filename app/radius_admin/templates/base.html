@@ -15,7 +15,7 @@
 {% set _ep = request.endpoint or '' %}
 {% set in_settings = _ep.startswith(('settings.', 'admins.', 'setup.', 'updates.', 'license.')) and _ep not in ('settings.custom_policy', 'settings.policy_preview')
    or _ep in ('sso.settings', 'alerts.settings')
-   or (_ep.startswith('certificates.') and has_role('admin')) %}
+   or (_ep.startswith(('certificates.', 'directory.')) and has_role('admin')) %}
 {% if current_user %}
 <header class="topbar">
   <button class="nav-toggle" type="button" aria-controls="sidenav" aria-expanded="false" data-nav-toggle>

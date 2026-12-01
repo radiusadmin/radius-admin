@@ -129,6 +129,7 @@
           <li>Custom unlang policy</li>
           <li>Device profiles and the default profile</li>
           <li>Certificates: 802.1X server, client CA, OCSP and the portal's own</li>
+          <li>Directory connection: servers, LDAPS or StartTLS, bind account, search base and CA</li>
         </ul>
         <p class="fine">You review the difference, validate, then apply. Applying restarts FreeRADIUS through the safe-apply sequence above.</p>
       </div>
@@ -336,6 +337,7 @@
           <li>A second factor for device administrator logins: the Duo Authentication Proxy, installed and configured on the server from the console, or a remote RADIUS MFA server for directory accounts (for example a Network Policy Server with the Entra multifactor extension, privacyIDEA or an Okta RADIUS agent). Rules per account kind for all or selected clients, break-glass exemptions, and logins that fail closed. 802.1X never asks for a second factor.</li>
           <li>Custom unlang policy for administrators, checked before it is installed.</li>
           <li>Certificates in the console: the 802.1X server certificate, the CA that issues client certificates, OCSP for EAP-TLS and the portal's HTTPS certificate. Upload them (PEM or PKCS#12), or make the key and request on the server and upload what your CA issues. They are installed with Apply and put back if FreeRADIUS or the portal does not come up with them.</li>
+          <li>Directory settings in the console: LDAP servers in failover order with their ports, LDAPS or StartTLS (never unencrypted), the bind account and password, the search base and the CA the directory's certificate is checked against. A connection test logs in to each server; on Apply the server logs in first and changes nothing if the directory refuses the account.</li>
         </ul>
       </div>
       <div>

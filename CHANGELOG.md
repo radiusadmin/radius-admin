@@ -8,6 +8,12 @@ release, so previews sort after it.
 ## Unreleased
 
 ### Added
+- **Directory settings in the console.** Settings → Directory changes the LDAP connection
+  FreeRADIUS uses: the servers (in failover order, each with its port), LDAPS or StartTLS, the
+  bind account and password, the search base, the CA the directory's certificate is checked
+  against, timeouts, and turning the directory off or on. The connection is always encrypted.
+  *Test connection* logs in to each server without saving; on Apply the server logs in first and
+  changes nothing if the directory refuses the account. RUNBOOK §13.6.
 - **Help for the custom policy.** *Help and examples* on the Custom policy page opens a short
   guide, one chapter at a time: what the policy is for and when to use a page instead, when it
   runs, the attributes it can read (including how the login was checked and the chosen VLAN), an

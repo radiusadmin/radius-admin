@@ -154,6 +154,43 @@ rm -f "$RA_RADDB/mods-available/ldap"
 out=$(FAKE_NEW=tls FAKE_REF=ok check "$W/new.deb"); rc=$?
 [[ $rc == 0 ]] && pass "upgrade check: a new server without mods-available/ldap is not tested" || fail "no ldap file: rc $rc $out"
 
+# 7. a file the portal wrote (SPEC section 33): servers in both sections, StartTLS, timeouts and a
+# password with a quote; the update keeps all of it and the bind test uses StartTLS
+portal_ldap() { # portal_ldap OUT : the template as the helper renders it for these settings
+    python3 -B - "$ROOT/helper/radius-admin-helper" "$TEMPLATE" "$1" <<'PYX'
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("helper", sys.argv[1])
+spec = importlib.util.spec_from_loader("helper", loader)
+h = importlib.util.module_from_spec(spec)
+loader.exec_module(h)
+d = h.check_directory_doc({"format": 1, "enabled": True, "transport": "starttls",
+                           "servers": [{"host": "dc01.example.net", "port": 389}, {"host": "dc02.example.net", "port": 3268}],
+                           "identity": "radius-bind@example.net", "password": "Bind'Pass Example-2",
+                           "base_dn": "dc=example,dc=net", "ca": {"mode": "system"}, "net_timeout": 4, "res_timeout": 20})
+open(sys.argv[3], "w").write(h.render_ldap(open(sys.argv[2]).read(), d, "/etc/ssl/certs"))
+PYX
+}
+live_ldap
+portal_ldap "$RA_RADDB/mods-available/ldap"
+out=$(merged)
+sect() { awk -v h="$1" '$0 == h" {" { on = 1; next } on && /^}/ { exit } on' "$S"; }
+main=$(sect ldap); user=$(sect "ldap ldap_user")
+if [[ $(grep -c "server = 'ldap://dc0[12].example.net:\(389\|3268\)'" <<<"$main") == 2 \
+      && $(grep -c "server = 'ldap://dc0[12].example.net:\(389\|3268\)'" <<<"$user") == 2 \
+      && $(grep -c "^[[:space:]]*server[[:space:]]*=" "$S") == 4 \
+      && $(grep -c "net_timeout = 4" "$S") == 2 && $(grep -c "res_timeout = 20" "$S") == 2 ]] \
+      && grep -qF "password = 'Bind\\'Pass Example-2'" <<<"$main" \
+      && grep -q "identity = 'radius-bind@example.net'" <<<"$main" \
+      && tls_main | active start_tls | grep -q yes && tls_main | active ca_path | grep -q /etc/ssl/certs \
+      && tls_user | active start_tls | grep -qF "\${modules.ldap.tls.start_tls}"; then
+    pass "a file the portal wrote: servers of both sections, timeouts, StartTLS and password are kept"
+else fail "portal-written file: $out"; sect ldap | grep -E 'server|timeout|password'; sect "ldap ldap_user" | grep -E 'server|timeout'; fi
+printf '#!/bin/sh\nfor a in "$@"; do case "$p" in -y) pw=$(cat "$a");; -H) uri=$a;; esac; p=$a; done\necho "args: $* pw=$pw uri=$uri"\n[ "$pw" = "Bind'"'"'Pass Example-2" ] || { echo "ldap_bind: Invalid credentials (49)"; exit 49; }\n' \
+    > "$W/bin/ldapwhoami"
+out=$(RA_BUNDLED_LDAPWHOAMI=$W/none PATH=$W/bin:$PATH ldap_bind_try "$RA_RADDB/mods-available/ldap" "$W/bin/ldapwhoami")
+[[ $out == OK* && $out == *"-ZZ -x -H ldap://dc01.example.net:389"* ]] \
+    && pass "bind test: StartTLS (-ZZ) and a password with a quote" || fail "bind test, portal file: $out"
+
 echo
 if (( fails )); then echo "$fails FAILED"; exit 1; fi
 echo "ALL LDAP CARRY-OVER TESTS PASSED"
