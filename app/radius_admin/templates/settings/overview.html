@@ -11,6 +11,8 @@
         <p class="small muted">Device admin logins (management subnet, privilege, directory accounts), 802.1X with a username and password.</p></li>
       <li><a href="{{ url_for('certificates.index') }}">Certificates</a>
         <p class="small muted">The 802.1X server certificate, the CA for client certificates, OCSP for EAP-TLS and the portal's HTTPS certificate.</p></li>
+      <li><a href="{{ url_for('directory.index') }}">Directory</a>
+        <p class="small muted">The LDAP connection for directory groups and directory accounts: servers, LDAPS or StartTLS, bind account, search base and the directory's CA.</p></li>
     </ul>
   </section>
   <section class="panel" aria-labelledby="sg-console">

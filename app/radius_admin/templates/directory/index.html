@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}Directory{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Directory</h1>
+  <p class="lede">The LDAP connection FreeRADIUS uses to look up computers and their directory groups (EAP-TLS) and to check directory accounts (EAP-TTLS, PEAP, device admins). The connection is always encrypted: LDAPS, or StartTLS on the LDAP port.</p></div>
+</header>
+{{ m.apply_note() }}
+{% if not status.ok %}<p class="flash flash-error">The helper is not reachable ({{ status.message }}), so the installed settings are not shown.</p>{% endif %}
+
+<section class="panel" aria-labelledby="inst-h">
+  <h2 id="inst-h">Installed</h2>
+  {% if status.ok and status.configured %}
+  <dl class="kv">
+    <dt>State</dt><dd>{% if status.enabled %}<span class="tag tag-ok">On</span>{% else %}<span class="tag tag-muted">Off</span> Directory lookups fail: EAP-TLS and directory accounts are rejected.{% endif %}</dd>
+    {% if status.enabled %}
+    <dt>Servers</dt><dd>{% for s in status.servers %}<span class="mono">{{ s.uri }}</span>{% if s.scheme == 'ldap' and not status.start_tls %} <span class="tag tag-danger">not encrypted</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}None{% endfor %}</dd>
+    <dt>Connection</dt><dd>{% if status.start_tls %}StartTLS{% elif status.servers and status.servers|selectattr('scheme', 'equalto', 'ldaps')|list|length == status.servers|length %}LDAPS{% else %}Not encrypted{% endif %}</dd>
+    <dt>Bind account</dt><dd class="mono">{{ status.identity or '—' }}</dd>
+    <dt>Search base</dt><dd class="mono">{{ status.base_dn or '—' }}</dd>
+    <dt>Certificate check</dt><dd>{% if status.require_cert|lower not in ('demand', 'hard') %}<span class="tag tag-danger">not required</span> {% endif %}
+      {% if status.ca.file %}CA file <span class="mono">{{ status.ca.file }}</span>{% elif status.ca.path %}CA directory <span class="mono">{{ status.ca.path }}</span>{% else %}No CA set{% endif %}
+      {% for c in status.ca.certs or [] %}<br><span class="small muted">{% if c.error %}{{ c.error }}{% else %}<span class="mono">{{ c.subject }}</span>, valid until {{ c.not_after }}{% if c.expired %} <span class="tag tag-danger">expired</span>{% endif %}{% endif %}</span>{% endfor %}</dd>
+    {% endif %}
+  </dl>
+  {% if not status.tool %}<p class="warn-text">ldapwhoami is not installed (package ldap-utils): the server cannot test the directory login, so changes here cannot be applied.</p>{% endif %}
+  {% elif status.ok %}<p class="muted">FreeRADIUS has no LDAP module installed.</p>{% endif %}
+  {% if row %}
+  <p>{% if waiting %}<span class="tag tag-warn">Waiting for Apply</span> The settings below are saved in the portal, not installed yet.{% else %}<span class="tag tag-ok">Managed here</span> The settings below are installed.{% endif %}</p>
+  {% else %}
+  <p class="small muted">The portal does not manage the directory connection yet: the form shows the installed settings. Saving it makes the portal manage them from then on.</p>
+  {% endif %}
+</section>
+
+{% if results %}
+<section class="panel" aria-labelledby="test-h" id="test">
+  <h2 id="test-h">Connection test</h2>
+  <p class="test-verdict{{ ' ok' if results.ok else ' bad' }}" role="status">{{ results.message }}</p>
+  {% if results['items'] %}
+  <ul class="cert-list">
+    {% for x in results['items'] %}<li><span class="mono">{{ x.server }}</span> {% if x.ok %}<span class="tag tag-ok">login OK</span>{% elif x.badcred %}<span class="tag tag-danger">account or password refused</span>{% else %}<span class="tag tag-warn">failed</span>{% endif %}
+      {% if not x.ok %}<br><span class="small muted mono">{{ x.message }}</span>{% endif %}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if results.filled_from %}<p class="small">Bind account <span class="mono">{{ results.filled_from }}</span> was tested as <span class="mono">{{ results.identity }}</span> (domain from the search base).</p>{% endif %}
+  <p class="small muted">Nothing was saved or installed by the test.</p>
+</section>
+{% endif %}
+
+<section class="panel" aria-labelledby="set-h">
+  <h2 id="set-h">Settings</h2>
+  {% if v.plain %}<p class="warn-text">The installed configuration connects to the directory without encryption, so the bind password and directory passwords cross the network in clear text. The portal offers only encrypted connections: StartTLS is preselected; test it before you save.</p>{% endif %}
+  {% if has_role('admin') %}
+  <form method="post" action="{{ url_for('directory.save') }}" enctype="multipart/form-data" class="stack" data-busy="Working…">
+    {{ m.csrf() }}
+    {{ m.switch('enabled', 'Use a directory', v.enabled, errors=errors, hint='Off: FreeRADIUS does not connect to a directory. EAP-TLS and directory accounts are rejected; local accounts and MAB keep working. The settings below are kept.') }}
+
+    <fieldset>
+      <legend>Connection</legend>
+      {% for k, t in transports.items() %}
+      <label class="check"><input type="radio" name="transport" value="{{ k }}" {{ 'checked' if v.transport == k }}> {{ t[0] }} <span class="small muted">{% if k == 'starttls' %}(default port {{ t[1] }}: connects to the LDAP port and switches to TLS before anything is sent, including the login){% else %}(default port {{ t[1] }}: TLS from the first byte; the usual choice for Active Directory){% endif %}</span></label>
+      {% endfor %}
+      {{ m.field_error(errors, 'transport') }}
+    </fieldset>
+
+    <label for="servers">Servers</label>
+    <textarea id="servers" name="servers" rows="4" class="mono"{{ m.described(errors, 'servers', True) }} placeholder="dc01.example.net&#10;dc02.example.net:3269">{{ v.servers_text }}</textarea>
+    <p id="servers-hint" class="small muted">One server per line, up to 8, in the order FreeRADIUS tries them; it moves to the next one when a server does not answer within the connect timeout. Accepted: a host name (<span class="mono">dc01.example.net</span>), an IPv4 address (<span class="mono">192.0.2.10</span>) or an IPv6 address (<span class="mono">2001:db8::10</span>), each optionally with a port: <span class="mono">dc02.example.net:3269</span>, <span class="mono">[2001:db8::10]:636</span>. Without a port the connection's default is used (636 or 389; 3269/3268 for the global catalog). Use the name the server's certificate carries: an IP address only works when the certificate lists it.</p>
+    {{ m.field_error(errors, 'servers') }}
+
+    <label for="identity">Bind account</label>
+    <input id="identity" name="identity" class="mono" maxlength="512" value="{{ v.identity }}"{{ m.described(errors, 'identity', True) }} placeholder="radius-bind">
+    <p id="identity-hint" class="small muted">The account FreeRADIUS logs in with to search the directory; it needs read access only. Accepted: the account name alone (<span class="mono">radius-bind</span>; the domain is added from the search base, so <span class="mono">dc=example,dc=net</span> makes it <span class="mono">radius-bind@example.net</span>), user@domain (<span class="mono">radius-bind@example.net</span>; use this when your sign-in suffix differs from the search base) or the full DN (<span class="mono">CN=RADIUS LDAP Bind,OU=Service Accounts,DC=example,DC=net</span>; needed for directories other than Active Directory). Not possible: <span class="mono">EXAMPLE\radius-bind</span>, quotes, <span class="mono">$</span> or braces.</p>
+    {{ m.field_error(errors, 'identity') }}
+
+    {{ m.secret_field(errors, 'password', 'Bind password', password_known, 'The bind account\'s directory password. Any characters except a backslash and control characters, up to 256. Stored encrypted on this server and never shown again.', 256) }}
+
+    <label for="base_dn">Search base</label>
+    <input id="base_dn" name="base_dn" class="mono" maxlength="512" value="{{ v.base_dn }}"{{ m.described(errors, 'base_dn', True) }} placeholder="dc=example,dc=net">
+    <p id="base_dn-hint" class="small muted">Where computers, users and groups are searched, including everything below it. A DN: your domain as <span class="mono">dc=example,dc=net</span>, or a narrower part such as <span class="mono">OU=Corp,DC=example,DC=net</span>. Its DC= parts also give the domain for a bind account entered without one.</p>
+    {{ m.field_error(errors, 'base_dn') }}
+
+    <fieldset>
+      <legend>Directory server certificate</legend>
+      <p class="small muted">FreeRADIUS always checks the server's certificate and refuses the connection when it does not chain to this CA or does not name the server.</p>
+      {% set ca_hints = {'keep': 'whatever the installed configuration names; nothing changes.', 'client_ca': 'use this when the same CA issues your domain controllers\' certificates and your client certificates.', 'system': 'for a directory whose certificate comes from a public CA, or from a CA added to the server\'s trust store.', 'upload': 'the root (and any intermediate) CA of your domain controllers, as PEM; below.'} %}
+      {% for k, label in ca_modes.items() %}
+      <label class="check"><input type="radio" name="ca_mode" value="{{ k }}" {{ 'checked' if v.ca_mode == k }}> {{ label }} <span class="small muted">— {{ ca_hints[k] }}</span></label>
+      {% endfor %}
+      {{ m.field_error(errors, 'ca_mode') }}
+      {% if ca_certs %}<p class="small">Uploaded: {% for c in ca_certs %}<span class="mono">{{ c.subject }}</span>, valid until {{ c.not_after.strftime('%Y-%m-%d') }}{% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+      <label for="ca_file">CA certificate to upload (used with "{{ ca_modes.upload }}")</label>
+      <p class="small muted">PEM text (<span class="mono">-----BEGIN CERTIFICATE-----</span>), one or more CA certificates, none expired. A .cer exported from Windows in "Base-64 encoded X.509" works; DER (binary) does not. Leave empty to keep the CA uploaded before.</p>
+      <input id="ca_file" name="ca_file" type="file" accept=".pem,.crt,.cer"{{ m.described(errors, 'ca_file') }}>
+      <label for="ca_text">Or paste it</label>
+      <textarea id="ca_text" name="ca_text" rows="4" class="mono" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+      {{ m.field_error(errors, 'ca_file') }}
+    </fieldset>
+
+    <details class="disclose"{{ ' open' if errors.net_timeout or errors.res_timeout }}>
+      <summary>Advanced: timeouts</summary>
+      <label for="net_timeout">Connect timeout (seconds)</label>
+      <input id="net_timeout" name="net_timeout" type="number" min="1" max="30" value="{{ v.net_timeout }}"{{ m.described(errors, 'net_timeout', True) }}>
+      <p id="net_timeout-hint" class="small muted">How long to wait for a server to accept the connection before trying the next one: 1 to 30 seconds (default 1). Raise it for servers across a slow link.</p>
+      {{ m.field_error(errors, 'net_timeout') }}
+      <label for="res_timeout">Search timeout (seconds)</label>
+      <input id="res_timeout" name="res_timeout" type="number" min="2" max="120" value="{{ v.res_timeout }}"{{ m.described(errors, 'res_timeout', True) }}>
+      <p id="res_timeout-hint" class="small muted">How long to wait for the answer to a search or login: 2 to 120 seconds (default 10). An 802.1X login waits this long at most when the directory is slow.</p>
+      {{ m.field_error(errors, 'res_timeout') }}
+    </details>
+
+    <div class="actions">
+      <button class="btn" type="submit">Save</button>
+      <button class="btn btn-quiet" type="submit" formaction="{{ url_for('directory.test') }}#test">Test connection</button>
+    </div>
+    <p class="small muted">Test connection logs in to each server with the settings in this form (without a new password: the stored one) and saves nothing.</p>
+  </form>
+  {% if row %}<p>{{ m.post_button(url_for('directory.forget'), 'Stop managing it here', 'btn btn-quiet btn-small', confirm='The installed directory settings stay; the portal stops changing them. Continue?') }}</p>{% endif %}
+  {% else %}
+  <p class="muted">Only admins can change the directory connection.</p>
+  {% endif %}
+</section>
+{% endblock %}

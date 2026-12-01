@@ -294,7 +294,7 @@ def _require_fips():
         return False
 
 
-PROVIDER_FILES = ("provider-duo", "certificates")
+PROVIDER_FILES = ("provider-duo", "certificates", "directory")
 
 
 def _datakey(datakey):
@@ -305,9 +305,10 @@ def _datakey(datakey):
 
 def render_provider_files(conn=None, datakey=None):
     """{staged name: text} of the files an apply installs besides policy and clients: the Duo
-    Authentication Proxy's configuration while a Duo provider is enabled (SPEC section 29.2) and
-    the certificates the portal manages (SPEC section 30)."""
-    from . import certs, integrations
+    Authentication Proxy's configuration while a Duo provider is enabled (SPEC section 29.2),
+    the certificates the portal manages (SPEC section 30) and the directory connection (SPEC
+    section 33)."""
+    from . import certs, directory, integrations
     u = unlang()
     out = {}
     for p in integrations.render_inputs(conn, datakey):
@@ -321,6 +322,9 @@ def render_provider_files(conn=None, datakey=None):
         bundle = certs.render_bundle(conn, dk, get_settings(conn))
         if bundle:
             out["certificates"] = bundle
+        dir_file = directory.render(conn, dk)
+        if dir_file:
+            out["directory"] = dir_file
     return out
 
 
@@ -624,7 +628,7 @@ def restore_applied_from_history(backup_id, base=None, new_backup_id=None, certs
     h = os.path.join(d, "history", backup_id)
     policy, clients = _read_sealed(h, "policy", datakey), _read_sealed(h, "clients", datakey)
     if policy is None or clients is None:
-        names = ("policy", "clients") + (("certificates",) if certs_restored else ())
+        names = ("policy", "clients") + (("certificates", "directory") if certs_restored else ())
         for name in names:
             try:
                 os.unlink(os.path.join(d, name))
@@ -637,9 +641,12 @@ def restore_applied_from_history(backup_id, base=None, new_backup_id=None, certs
     # archived set without a Duo file leaves the applied Duo copy as it is.
     old = _get_provider_files(h, sealed=True, datakey=datakey)
     cur = _get_provider_files(d, sealed=True, datakey=datakey)
-    if certs_restored and "certificates" not in old:
-        # the helper put back certificate files from before the portal managed them (SPEC 30)
-        cur.pop("certificates", None)
+    if certs_restored:
+        # the helper put back certificate (SPEC 30) or directory (SPEC 33) files from before the
+        # portal managed them
+        for name in ("certificates", "directory"):
+            if name not in old:
+                cur.pop(name, None)
     _put_provider_files(d, dict(cur, **old), sealed=True, datakey=datakey)
     _seal_plain_copies(d, datakey)
     return policy, clients
@@ -787,12 +794,13 @@ def apply_now(source, expected=None):
     if expected and expected != ph + ":" + ch + ":" + xh:
         raise ApplyChanged()
     write_staging(policy, clients, providers=providers)
-    staged_duo, staged_certs = providers.get("provider-duo"), providers.get("certificates")
     prev = read_applied()["providers"]
-    # a certificate change may also reload the portal: give the helper the longer time
+    # a certificate change may also reload the portal, a directory change first logs in to the
+    # directory: give the helper the longer time
     try:
-        resp = call_helper("apply", duo_change=(staged_duo is not None and staged_duo != prev.get("provider-duo"))
-                           or (staged_certs is not None and staged_certs != prev.get("certificates")))
+        resp = call_helper("apply", duo_change=any(
+            providers.get(n) is not None and providers.get(n) != prev.get(n)
+            for n in ("provider-duo", "certificates", "directory")))
     finally:
         clear_staging(policy, clients, providers)
     ok = bool(resp.get("ok"))

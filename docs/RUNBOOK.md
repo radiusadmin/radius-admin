@@ -1759,7 +1759,11 @@ configure it. It needs nothing from the stock FreeRADIUS files:
   or `RA_OCSP_URL` in the environment). Without one, EAP OCSP is off and the nginx site has no
   `ssl_ocsp` lines. Preflight checks the responder's name only when one is set.
 
-**Set up the directory later** (by hand until the portal's Setup step exists):
+**Set up the directory later** in the console: **Settings → Directory** (§13.6), turn on *Use
+a directory*, fill in the servers, bind account, password, search base and the directory's CA,
+*Test connection*, save, then Apply changes.
+
+Or by hand on the console:
 
 1. In `/etc/freeradius/mods-available/ldap` set `server`, `port`, `identity`, `password`,
    `base_dn` and, in `tls { }`, `ca_file` (the CA of your domain controllers). Test the login with
@@ -1807,7 +1811,38 @@ Troubleshooting: "the private key does not belong to the certificate" (wrong key
 issued certificate: the CA signed another request); "does not name …" (add the name as a DNS
 subject alternative name); "key type … is not allowed" (re-issue with RSA 3072+ or ECDSA).
 
-### 13.6 License
+### 13.6 Directory in the console
+
+**Settings → Directory** shows the LDAP connection FreeRADIUS uses (servers, encryption, bind
+account, search base, the CA it checks the directory's certificate against) and lets an
+administrator (with step-up) change it. Nothing is installed until **Apply changes**.
+
+- **Use a directory**: off means FreeRADIUS does not connect to a directory; EAP-TLS and
+  directory accounts are rejected, local accounts and MAB keep working. The other settings are
+  kept for later.
+- **Connection**: LDAPS (port 636) or StartTLS (port 389). There is no unencrypted option.
+- **Servers**: one per line, in the order FreeRADIUS tries them (`dc01.example.net`,
+  `dc02.example.net:3269` for a global catalog). The name must match the domain controller's
+  certificate.
+- **Bind account**: the account name alone (`radius-bind`; the domain is added from the search
+  base, `dc=example,dc=net` → `radius-bind@example.net`), user@domain (when the sign-in suffix
+  differs from the search base) or the full DN (directories other than Active Directory);
+  `EXAMPLE\radius-bind` is not possible. **Bind password** (never shown; leave it empty to keep
+  the current one; a backslash is not possible), **search base**.
+- **Directory server certificate**: keep the installed CA setting, the client certificate CA
+  (Certificates page), the operating system's trusted CAs, or a CA certificate uploaded here.
+- **Advanced**: connect and search timeouts.
+
+**Test connection** logs in to each server with the form's settings and saves nothing. On
+Apply the server does the same before it changes anything: if a server rejects the account or
+password, or no server answers, nothing is installed. If FreeRADIUS still does not start, the
+previous file is restored. Updates keep the settings.
+
+The first time, the form shows what is installed (never the password); saving makes the portal
+manage the connection. **Stop managing it here** leaves the installed settings as they are.
+An installed connection without encryption is flagged; the form then preselects StartTLS.
+
+### 13.7 License
 
 radius-admin is source available under the Business Source License 1.1; see LICENSING.md. Nothing
 is locked whatever you record.

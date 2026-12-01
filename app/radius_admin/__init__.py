@@ -82,14 +82,14 @@ def create_app(config_path=None, overrides=None):
     install_listnav(app)
 
     from .views import (account, admins, alerts as alerts_v, apply as apply_v, auth, certificates, clients, dashboard,
-                        dot1x_users, logs,
+                        directory as directory_v, dot1x_users, logs,
                         integrations as integrations_v, mab, profiles, reports, rules, sessions, settings as settings_v,
                         setup, snmp as snmp_v, sso as sso_v, switch_admins, updates, license as license_v)
     for bp in (auth.bp, account.bp, dashboard.bp, clients.bp, switch_admins.bp, switch_admins.legacy_bp,
                dot1x_users.bp, rules.bp,
                mab.bp, apply_v.bp, logs.bp, settings_v.bp, admins.bp, snmp_v.bp, sessions.bp,
                alerts_v.bp, reports.bp, sso_v.bp, setup.bp, updates.bp, profiles.bp, integrations_v.bp,
-               certificates.bp, license_v.bp):
+               certificates.bp, directory_v.bp, license_v.bp):
         app.register_blueprint(bp)
 
     # The SAML assertion consumer service receives a cross-site POST from the identity

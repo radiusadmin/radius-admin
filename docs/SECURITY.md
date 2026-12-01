@@ -732,6 +732,24 @@ exception 8).
   the portal does not reload and serve the new certificate. A wrong portal certificate therefore
   cannot lock admins out; the previous one is back within the same apply.
 
+## Directory connection managed in the portal (SPEC section 33)
+
+- The connection to the directory is always encrypted (LDAPS or StartTLS) and the directory's
+  certificate is always verified (`require_cert = 'demand'`); the portal has no option for
+  unencrypted LDAP, since the bind password and the passwords of directory accounts would cross
+  the network in clear. An installed unencrypted configuration is flagged on the page.
+- The bind password is stored in PostgreSQL encrypted with the data key (AES-256-GCM); it is
+  written in clear only to the app's staging directory (0600, removed once the helper answered;
+  the applied copies are sealed) and by the root helper into `mods-available/ldap` (root:freerad
+  0640, as before). Audit records, the Apply diff and `ldap_status` never contain it. The login
+  test hands it to `ldapwhoami` in a root-only 0600 file (`-y`), never on the command line.
+- The helper checks the staged document again (keys, types, host names, DNs, password
+  characters, CA certificates) and writes only the lines it manages, so a request cannot add
+  other configuration to the module. It logs in to the directory before installing anything, and
+  restores the previous file when FreeRADIUS does not restart.
+- `ldap_test` lets an admin (with step-up) make the server log in to hosts named in the request
+  (LDAPS/StartTLS, at most 8, 45 s in all); each test is audited.
+
 ## License page and license files (SPEC section 31)
 
 - **No technical enforcement.** The license status never changes what the portal or FreeRADIUS

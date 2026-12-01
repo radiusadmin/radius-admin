@@ -410,6 +410,8 @@ Actions:
 - `integration_remove`, `integration_test`, `integration_push_test`: section 29.1 and 29.3.
 - `cert_status`, and the staged `certificates` file in `validate`/`apply`/`rollback`: certificates
   managed in the portal, section 30.
+- `ldap_status`, `ldap_test` `{"directory": {...}}`, and the staged `directory` file in
+  `validate`/`apply`/`rollback`: the directory connection managed in the portal, section 33.
 Staging path is fixed in helper.conf, never taken from the request. Helper safety
 checks: files ≤ 1 MiB, UTF-8, no NUL; clients file must consist only of `client <name> {`
 blocks containing whitelisted keys (ipaddr, ipv4addr, ipv6addr, secret, shortname,
@@ -2119,3 +2121,96 @@ anything read-only, slow anything down, affect RADIUS, or contact a server.
   'none'`. Its home (`/root/.config/radius-admin/license-signing`, `LICENSE_HOME`; else
   `LICENCE_HOME`, or `…/licence-signing` while only that folder exists) holds the
   private key (0600), `register.json` and `issued/<id>.json`, never the repository.
+
+## 33. Change (2026-12-01): directory (LDAP) connection managed in the portal
+
+Page **Directory** (`/directory/`, Settings → RADIUS and switches; every role can open it, only
+admins see the form; changes need admin + step-up, audited `directory.save|test|forget`, never with
+the password: the flag is `bind_login_key_updated`). It shows the installed connection (helper
+`ldap_status`) and a form with:
+
+- **Use a directory** (on/off). Off: the helper writes the "directory not configured" state of
+  install.sh's `ldap_directory_off` (marker comment, `server = 'ldaps://directory.invalid'`,
+  `password = ''`, main pool `start = 0`, `min = 0`, ldap_user's `server` back to the reference).
+  The stored settings stay for when it is turned on again. On again: marker removed, pool `start`/
+  `min` back to `${thread[pool].start_servers}`/`${thread[pool].min_spare_servers}` (only when 0).
+- **Connection**: `ldaps` (default port 636) or `starttls` (389, `tls { start_tls = yes }`).
+  **No unencrypted LDAP in either mode**: the bind password, and the passwords of directory
+  accounts (EAP-TTLS, PEAP, device admins), would cross the network in clear. An installed
+  plain-LDAP configuration is shown flagged and the form preselects StartTLS.
+- **Servers**: one per line, `host`, `host:port`, `[IPv6]:port` (an `ldap(s)://` prefix is
+  dropped), 1–8, no duplicates, in the order rlm_ldap tries them. Written as one `server =
+  '<scheme>://host:port'` line each, in the `ldap` section **and** in `ldap ldap_user` (a
+  `${modules.ldap.server}` reference to a list names only its first entry); `port` = the
+  transport's default.
+- **Bind account** (DN or user@domain), **search base** (a DN): 1–512 characters, no quotes,
+  backslashes, `$`, backquote, braces or control characters (FreeRADIUS would expand or end the
+  string there; a DN that needs a backslash escape is refused). A bind account with neither `=` nor
+  `@` must be an account name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) and is completed to
+  `name@<domain>`, the domain being the search base's `DC=` parts in order (`OU=Corp,DC=example,
+  DC=net` → `example.net`); without `DC=` parts it is refused. The completed value is what is
+  stored and staged; the save message (and the connection test) says what it became.
+  `DOMAIN\user` is not possible (backslash). The form's hints list the accepted forms of every
+  field.
+- **Bind password**: write-only (`secret_field`), 1–256 characters, no backslash or control
+  characters (FreeRADIUS's single-quoted strings turn `\'` into a quote but treat other
+  backslashes differently with and without `correct_escapes`); written `'...'` with `'` as `\'`.
+  Empty keeps the stored one; never stored: the staged file has no `password` and the helper keeps
+  the installed line. Required when turning the directory on and neither exists.
+- **Directory server certificate**: `keep` (leave `ca_file`/`ca_path` as installed; default for a
+  directory not yet managed here), `client_ca` (`ca_file = ${certdir}/site/ca.pem`, the
+  Certificates page's client CA), `system` (`ca_path = '<ldap_system_ca_dir>'`, default
+  `/etc/ssl/certs`), `upload` (PEM CA certificates only, none expired; installed as
+  `certs/site/ldap-ca.pem`, `ca_file = ${certdir}/site/ldap-ca.pem`). `require_cert = 'demand'`
+  always; ldap_user's `tls { }` takes `start_tls`, `require_cert` and the CA line by reference.
+- **Advanced**: connect timeout `net_timeout` 1–30 s (default 1), search timeout `res_timeout`
+  2–120 s (default 10), in both sections' `options { }`; `srv_timelimit` = min(current, search − 1),
+  at least 1.
+
+**Test connection** (same form, nothing saved): helper `ldap_test` with the form's settings and
+the typed password, else the stored one, else (no `password` key) the installed one. The result
+lists each server: login OK, account or password refused, or the error (with libldap's `TLS:`
+debug lines on "Can't contact").
+
+**Storage** `ui.directory` (`sql/104-directory.sql`, one row `id = 1`): enabled, transport,
+servers (jsonb `[{host, port}]`), identity, `password_enc` (AES-256-GCM with the data key, AAD
+`radius-admin:directory:password`; NULL = keep the installed one), base_dn, ca_mode, ca_pem,
+net_timeout, res_timeout. No row: the installed file stays as it is and the form shows its
+values; saving makes the portal manage it. **Stop managing it here** deletes the row.
+
+**Apply.** `render_provider_files` adds the staged file `directory` (0600) while the row exists:
+JSON `{"format": 1, "enabled": false}` or `{"format": 1, "enabled": true, "transport",
+"servers": [{"host", "port"}], "identity", "password"?, "base_dn", "ca": {"mode"} | {"mode":
+"upload", "pem"}, "net_timeout", "res_timeout"}`. It is a provider file (pending state, sealed
+applied copies and history). The Apply page diffs a summary that never shows the password ("bind
+password: set in the portal" / "kept as installed"; "(only the bind password changed)" when that
+is the only difference). An apply that changes it uses `helper_duo_timeout`; a rollback that
+restores files from before the portal managed the directory drops the applied copy.
+
+**Helper.** `validate`/`apply` read the optional staged `directory` (`check_directory_doc`: keys
+and types exact, the same rules as above) and rewrite only those lines of the live
+`mods-available/ldap` (line-based, sections `ldap` and `ldap ldap_user`; the rest of the file is
+untouched; the same settings again give the same file). The changed files join the certificate
+files of section 30: `ldap_conf` (keeps its owner and mode) and `ldap_ca`
+(`certs/site/ldap-ca.pem`, root:freerad 0640); they are checked in the validation copy, backed
+up, restored on a failed restart and by `rollback`, and listed in `certificates_changed`. When the
+directory is on and the apply changes `ldap_conf`, `ldap_ca` or the client CA, the helper **logs in
+to every server first** with the candidate settings (`ldapwhoami_bundled`, default
+`/opt/radius-admin-freeradius/libexec/ra-ldapwhoami`, else `ldapwhoami`, default
+`/usr/bin/ldapwhoami`; `-x -H <uri> -D <identity> -y <0600 file> -o nettimeout=N`, `-ZZ` for
+StartTLS, `LDAPTLS_REQCERT=demand`, `LDAPTLS_CACERT`/`LDAPTLS_CACERTDIR`; at most 45 s for all
+servers). `apply` refuses, changing nothing, when any server rejects the account or password
+("Invalid credentials") or none logs in; a server that cannot be reached is a warning while
+another one logs in. Missing `ldapwhoami`: refused. `validate` reports the same result
+(`directory_results`, `ok` false when it would be refused). Answers carry `directory_sha256`.
+`ldap_status` (read-only) → `{tool, configured, enabled, servers: [{uri, scheme, host, port}],
+start_tls, port, identity, base_dn, password_set, ca: {mode, file, path, certs}, net_timeout,
+res_timeout, require_cert}` (never the password). `ldap_test {"directory": <the document>}` →
+`{ok, message, results: [{server, ok, badcred, message}]}`; installs nothing. helper.conf:
+`ldapwhoami_bundled`, `ldapwhoami`, `ldap_system_ca_dir`.
+
+**Installer** (rule 10): `carry_over_secrets` keeps the server lines of each section separately
+(the live ldap_user lines replace the template's reference), the three timeouts of each section's
+`options { }`, and as before identity, base_dn, port, password and the TLS settings;
+`ldap_bind_try` reads `\'` in quoted values and uses `-ZZ` with `start_tls = yes`.
+
