@@ -718,7 +718,8 @@ CSV columns (header row required, exact names, any order tolerated by name):
   turn off while enabled RadSec clients exist. Audited `radsec.settings`; client events carry
   `transport`. CSV import stays UDP-only.
 - **Portal SAML SSO** (`sso.py`, `views/sso.py`, pysaml2 + xmlsec1 distribution packages). SP only,
-  no SAML private key: unsigned AuthnRequest (HTTP-Redirect, `ForceAuthn` for step-up), response by
+  no SAML private key: unsigned AuthnRequest (HTTP-Redirect; sign-in adds `prompt=select_account` to the redirect URL so
+  Entra ID shows its account picker, step-up uses `ForceAuthn` instead), response by
   HTTP-POST to `/saml/acs` (the only CSRF-exempt endpoint) with a signed assertion or response;
   SHA-1 refused before parsing; audience, destination, time window (±120 s) and InResponseTo
   checked by pysaml2; the request id is stored in `ui.saml_request` with the SHA-256 of a nonce held
@@ -800,7 +801,7 @@ CSV columns (header row required, exact names, any order tolerated by name):
   notice, sessions and time zone), Notifications (alert settings), Maintenance (updates, setup
   checklist). Those pages highlight the button and show an "All settings" link back. The
   "Live now" / "Needs Apply" badges are gone: pages whose changes need Apply (clients, client
-  import, RadSec listener, custom policy) show one note under the title (`m.apply_note()`).
+  import, RadSec listener, custom policy, remote MFA server form) show one note under the title (`m.apply_note()`).
 - **Console session limits in Settings** (admin + step-up): step-up window 1–60 min, idle timeout
   5–480 min, session length 1–24 h, stored in `ui.setting` (`stepup_minutes`,
   `session_idle_minutes`, `session_absolute_hours`); the config file values are the defaults.

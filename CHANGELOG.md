@@ -14,8 +14,18 @@ release, so previews sort after it.
   against, timeouts, and turning the directory off or on. The connection is always encrypted.
   *Test connection* logs in to each server without saving; on Apply the server logs in first and
   changes nothing if the directory refuses the account. RUNBOOK §13.6.
+- **Help for the custom policy.** *Help and examples* on the Custom policy page opens a short
+  guide, one chapter at a time: what the policy is for and when to use a page instead, when it
+  runs, the attributes it can read (including how the login was checked and the chosen VLAN), an
+  unlang primer, ready-made examples with an *Insert* button, what Save refuses and why, the
+  save → validate → apply steps, and troubleshooting. Every example is checked by FreeRADIUS in
+  the test bench.
 
 ### Changed
+- **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
+  provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
+  silently with whatever account the browser is already using. Re-confirming your identity for an
+  admin change still asks for the signed-in account's password.
 - **"License" spelled the American way throughout.** Pages, messages, documents, code and file
   names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
   stored by earlier releases are still read, license files issued earlier stay valid (and new ones

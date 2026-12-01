@@ -1635,6 +1635,17 @@ def main():
         traverse_ok(a.prefix, raddb)
         r = sh([os.path.join(a.prefix, "sbin", "radiusd"), "-XC", "-d", raddb])
         record("radiusd -XC", "Configuration appears to be OK" in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+        # every example on the custom policy help page loads (then the bench policy again)
+        policy = os.path.join(raddb, "policy.d", "radius-admin")
+        os.replace(policy, policy + ".bench")
+        try:
+            subprocess.run([sys.executable, os.path.join(HERE, "render.py"), "--help-recipes", policy], check=True)
+            os.chmod(policy, os.stat(policy + ".bench").st_mode & 0o777)
+            r = sh([os.path.join(a.prefix, "sbin", "radiusd"), "-XC", "-d", raddb])
+            record("HELP: the custom policy examples of the help page load (radiusd -XC)",
+                   "Configuration appears to be OK" in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+        finally:
+            os.replace(policy + ".bench", policy)
         logname = os.path.join(bench, "radiusd-base.log")
         rad = start_radiusd(a.prefix, raddb, logname)
         with open(logname) as fh:
