@@ -70,8 +70,8 @@ jobs:
         run: |
           mkdir -p "$LOGS"
           cd "$REPO" && sudo -E python3 -m pytest -q -p no:cacheprovider tests/helper | tee "$LOGS/helper.log"
-      - name: Licence tool tests
-        run: cd "$REPO" && sudo -E python3 -m pytest -q -p no:cacheprovider tests/licence | tee "$LOGS/licence-tool.log"
+      - name: License tool tests
+        run: cd "$REPO" && sudo -E python3 -m pytest -q -p no:cacheprovider tests/license | tee "$LOGS/license-tool.log"
       - name: Installer answers tests
         run: cd "$REPO" && sudo bash tests/installer/test_answers.sh | tee "$LOGS/installer.log"
       - name: Installer live settings
@@ -108,7 +108,7 @@ jobs:
         id: counts
         if: always()
         run: |
-          tools/ci/test-counts.py "$LOGS/helper.log" "$LOGS/licence-tool.log" "$LOGS/installer.log" "$LOGS/live-settings.log" "$LOGS/ad-join.log" \
+          tools/ci/test-counts.py "$LOGS/helper.log" "$LOGS/license-tool.log" "$LOGS/installer.log" "$LOGS/live-settings.log" "$LOGS/ad-join.log" \
               "$LOGS/ldap-carry-over.log" "$LOGS/eap-carry-over.log" "$LOGS/update-install.log" "$LOGS/update-secrets.log" "$LOGS/integration-install.log" "$LOGS/duo-install.log" "$LOGS/nginx-dropin.log" "$LOGS/nginx-update.log" "$LOGS/max-request-time.log" "$LOGS/install-reruns.log" "$LOGS/release.log" "$LOGS/fetch-release.log" "$LOGS/tested-tree.log" | tee -a "$GITHUB_OUTPUT"
 
   # The package and bench jobs take most of a run. Each one, when it passes, records the tree it

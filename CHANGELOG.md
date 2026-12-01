@@ -20,6 +20,11 @@ release, so previews sort after it.
   or as the default.
 
 ### Changed
+- **"License" spelled the American way throughout.** Pages, messages, documents, code and file
+  names say "license" instead of "licence". Nothing to do on upgrade: the answer and trial date
+  stored by earlier releases are still read, license files issued earlier stay valid (and new ones
+  still work on earlier releases), `/settings/licence` redirects to `/settings/license`, and the
+  license page's history keeps earlier answers. Audit entries are now named `license.*`.
 - **Preflight on its own checks this server's settings.** Run without `--admin-net`, it now
   takes the management subnet and portal name from the installed configuration instead of the
   example defaults, so it no longer reports a false "no local IPv4 address" failure on an
@@ -79,7 +84,7 @@ release, so previews sort after it.
   before sending anything (for example no access to the application), the page now says "Refused
   by Duo before any push" instead of "Denied", and you can try again at once; the 30-second wait
   only follows a push that was sent.
-- **Licence tool: issuing from the web page works.** `licence-tool.py serve` refused every form
+- **License tool: issuing from the web page works.** `license-tool.py serve` refused every form
   as a "cross-site request": its no-referrer policy made browsers send `Origin: null`.
 - **Re-authentication no longer ends in "Method Not Allowed".** When an action such as Remove
   Duo asked you to confirm your identity first, the portal then sent you to the action's own
@@ -163,21 +168,21 @@ release, so previews sort after it.
   the stock one, and OCSP only when you name a responder (answers `ocsp_url`). The portal no
   longer needs an OCSP responder either. Fixes the stock `testing123` localhost secret being kept
   on such a server. RUNBOOK §13.4.
-- **Licence page.** Settings → Licence records how a server is licensed under the Business Source
+- **License page.** Settings → License records how a server is licensed under the Business Source
   License 1.1 (free use for individuals and organizations with fewer than 50 people, or
-  commercial: a signed licence file, ECDSA P-384, checked offline, or a 60-day trial until it
+  commercial: a signed license file, ECDSA P-384, checked offline, or a 60-day trial until it
   arrives). Answering is the first setup step; admins are taken to it at sign-in
   until it is answered, changes ask for confirmation and are listed on the page. Admins get one
   dashboard line when something needs attention; after a trial ends, a banner on every admin page. Nothing is ever locked or limited and the server never contacts anyone. Every
-  page has a licence footer; the installer prints the notice and installs LICENSE and LICENSING.md.
+  page has a license footer; the installer prints the notice and installs LICENSE and LICENSING.md.
 
 ### Changed
-- **Licence: from the GNU AGPL to the Business Source License 1.1 (source available).**
+- **License: from the GNU AGPL to the Business Source License 1.1 (source available).**
   Free for personal use, for organizations with fewer than 50 people and for a 60-day trial;
-  organizations with 50 or more people need a commercial licence for production use. Every
+  organizations with 50 or more people need a commercial license for production use. Every
   feature stays in the same public code. Each version becomes GNU AGPL (version 3 or later)
   four years after it is published; 0.2.5 and earlier stay under the GNU AGPL. See
-  `LICENSING.md`, which also lists the commercial licence prices. Contributor License
+  `LICENSING.md`, which also lists the commercial license prices. Contributor License
   Agreement version 1.1 (section 4).
 - **Standard mode is the installer's default; FIPS mode is an explicit choice.** A fresh install
   on a host without FIPS no longer stops in preflight. Choose FIPS mode with the answers key
@@ -355,7 +360,7 @@ release, so previews sort after it.
   it (it needs an NT hash of their password, so it is weaker; never with FIPS mode) and for
   directory accounts once the server has joined the domain (`deploy/ad-join.sh`). Needs
   the freeradius install phase and a FreeRADIUS restart.
-- Licence: GNU AGPL version 3 or later (copyright Collin Linde), with a Contributor License
+- License: GNU AGPL version 3 or later (copyright Collin Linde), with a Contributor License
   Agreement for outside contributions (`CLA.md`, `CONTRIBUTING.md`, pull request template).
 - "Portal down" alert: the monitor alerts (syslog, email) when nginx is not active or not
   listening on port 443 for two checks in a row, on servers where the portal's nginx site is
