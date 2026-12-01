@@ -102,25 +102,26 @@ automatically if FreeRADIUS does not come back up.
  admin browser (management subnet)            identity provider (optional SSO)
         │  HTTPS 443, TLS 1.2/1.3                    ▲ SAML (redirect / POST)
         ▼                                            │
- ┌───────────────────────────────────────────────────┴──────────────────────┐
+ ┌───────────────────────────────────────────────────┴───────────────────────┐
  │ nftables: 443 only from the management subnet · nginx (TLS, client certs) │
- └───────────────┬──────────────────────────────────────────────────────────┘
+ └───────────────┬───────────────────────────────────────────────────────────┘
                  │ unix socket
                  ▼
  ┌───────────────────────────────┐   peer auth (no passwords)  ┌───────────────────────┐
- │ web portal (Flask + gunicorn) │ ─────────────────────────▶  │ PostgreSQL 16         │
+ │ web portal (Flask + gunicorn) │ ──────────────────────────► │ PostgreSQL 16         │
  │ unprivileged, sandboxed       │                             │ rules, MAB, users,    │
  │ stages generated files        │                             │ logs, audit log       │
- └──────────────┬────────────────┘                             └──────────▲────────────┘
-                │ JSON over a local socket                                │ SQL (hex-encoded
-                ▼                                                         │  request data only)
- ┌───────────────────────────────┐  validate, install, restart ┌─────────┴─────────────┐
- │ root helper                   │ ──────────────────────────▶ │ FreeRADIUS 3.2.10     │
+ └───────────────┬───────────────┘                             └───────────▲───────────┘
+                 │ JSON over a local socket                                │ SQL (hex-encoded
+                 ▼                                                         │  request data only)
+ ┌───────────────────────────────┐  validate, install, restart ┌───────────┴───────────┐
+ │ root helper                   │ ──────────────────────────► │ FreeRADIUS 3.2.10     │
  │ allow-list, radiusd -XC,      │  automatic rollback         │ EAP-TLS, MAB, PAP     │
  │ backups                       │                             │ → LDAPS directory     │
- └───────────────────────────────┘                             └───────────────────────┘
-                                                      ▲ RADIUS UDP 1812/1813   ▲ RadSec TCP 2083
-                                                      │ switches               │ access points
+ └───────────────────────────────┘                             └──▲────────────▲───────┘
+                                                                  │ RADIUS UDP │ RadSec TCP
+                                                                  │ 1812/1813  │ 2083
+                                                                  │ switches   │ access points
 ```
 
 Access rules and MAB decisions are read live from PostgreSQL by FreeRADIUS, so most changes
