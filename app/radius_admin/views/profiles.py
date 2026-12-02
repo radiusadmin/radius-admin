@@ -4,9 +4,9 @@ copying another profile, or imported from JSON; every profile can be exported as
 attributes reach FreeRADIUS at the next Apply, CoA and SNMP port names use them at once."""
 import json
 
-from flask import Blueprint, Response, abort, g, redirect, render_template, request, url_for
+from flask import Blueprint, Response, abort, g, jsonify, redirect, render_template, request, url_for
 
-from .. import coa, db, vendors, versions
+from .. import coa, db, helper_client, profile_catalog, vendors, versions
 from ..crypto import sha256_hex
 from ..flashing import flash
 from ..security import cfg, has_role, login_required, role_required
@@ -119,7 +119,8 @@ def index():
     rows = [{"p": cat[pid], "builtin": vendors.is_builtin(pid, cat), "used": used.get(pid, 0),
              "default": pid == default_id, "withdrawn": pid in cat.withdrawn, "report_url": _report_url(cat[pid], cat)}
             for pid, _, _ in vendors.choices(cat, all_profiles=True)]
-    return render_template("profiles/index.html", rows=rows)
+    return render_template("profiles/index.html", rows=rows,
+                           catalog=_catalog_summary() if has_role("admin") else None)
 
 
 @bp.route("/new", methods=["GET", "POST"])
@@ -274,3 +275,143 @@ def import_profile():
        detail=_audit_detail(profile, replaced=exists))
     flash(_saved_message(profile["id"]), "success")
     return redirect(url_for("profiles.view", pid=profile["id"]))
+
+
+# ---------------------------------------------------------------- signed profiles catalog (SPEC section 32)
+MAX_CATALOG_SIG = profile_catalog.MAX_SIGNATURE
+KIND_ORDER = ("new", "changed", "withdrawn", "conflict", "skipped", "unchanged")
+
+
+def _installed_version():
+    try:
+        return versions.installed(cfg()["build_file"])["version"]
+    except Exception:                   # a checkout: no build file
+        return ""
+
+
+def _pubkey():
+    return profile_catalog.load_pubkey(cfg()["update_pubkey"])
+
+
+def _pending():
+    """(catalog, changes, error) of the kept catalog when it brings something to review."""
+    try:
+        cat, items = profile_catalog.pending(_pubkey(), installed_version=_installed_version(), usage=_usage()[0])
+    except profile_catalog.CatalogError as e:
+        return None, [], str(e)
+    return cat, items, ""
+
+
+def _catalog_summary():
+    """The catalog panel on the profile list (admins)."""
+    st = profile_catalog.state()
+    cat, items, error = _pending()
+    actionable = [i for i in items if i["kind"] in ("new", "changed", "withdrawn")]
+    return {"state": st, "in_use": max(st["accepted_serial"] or 0, vendors.shipped_index()["serial"]),
+            "pending": cat, "actionable": len(actionable), "error": error,
+            "checking": profile_catalog.check_progress(st)}
+
+
+@bp.route("/catalog")
+@role_required("admin")
+def catalog_review():
+    cat, items, error = _pending()
+    items.sort(key=lambda i: (KIND_ORDER.index(i["kind"]), i["id"]))
+    return render_template("profiles/catalog.html", catalog=cat, items=items, error=error,
+                           summary=_catalog_summary())
+
+
+@bp.route("/catalog/check", methods=["POST"])
+@role_required("admin")
+def catalog_check():
+    """Ask the update check service to download the catalog now (also when update checks are off)."""
+    profile_catalog.request_check()
+    db.commit()
+    try:
+        r = helper_client.call(cfg()["helper_socket"], "update_check", timeout=30)
+    except helper_client.HelperError as e:
+        r = {"ok": False, "message": str(e)}
+    ev("profile.catalog_request", success=bool(r.get("ok")), object_type="profile_catalog",
+       detail={"message": str(r.get("message", ""))[:300]})
+    if not r.get("ok"):
+        flash("The check could not be started: %s" % r.get("message", "helper unavailable"), "error")
+    return redirect(url_for("profiles.index"))
+
+
+@bp.route("/catalog/status")
+@role_required("admin")
+def catalog_status():
+    """For the spinner of Check for profile updates (SPEC section 23): done once the requested
+    download has recorded its result, or after it stalled."""
+    checking = profile_catalog.check_progress(profile_catalog.state()) == "running"
+    return jsonify(done=not checking, message="Checking for profile updates…" if checking else "")
+
+
+@bp.route("/catalog/accept", methods=["POST"])
+@role_required("admin")
+def catalog_accept():
+    try:
+        serial = int(request.form.get("serial", ""))
+    except ValueError:
+        abort(400)
+    cat, items, error = _pending()
+    resp = _stepup("profiles/catalog.html", catalog=cat, items=items, error=error, summary=_catalog_summary())
+    if resp:
+        return resp
+    try:
+        applied = profile_catalog.accept(_pubkey(), serial, g.user["username"],
+                                         installed_version=_installed_version())
+    except profile_catalog.CatalogError as e:
+        db.get_db().rollback()
+        ev("profile.catalog_accept", success=False, object_type="profile_catalog", object_id=str(serial),
+           detail={"error": str(e)[:300]})
+        flash(str(e), "error")
+        return redirect(url_for("profiles.catalog_review"))
+    in_use = sum(i["clients"] for i in items if i["kind"] in ("changed", "withdrawn"))
+    ev("profile.catalog_accept", object_type="profile_catalog", object_id=str(serial),
+       detail={"serial": serial, "profiles": {i["id"]: {"kind": i["kind"], "revision": i["revision"]}
+                                              for i in applied}})
+    if not applied:
+        flash("Catalog %d accepted; it changes no profile on this server." % serial, "success")
+    elif in_use:
+        flash("Catalog %d accepted: %d profile%s updated. Apply changes to send the new attributes to FreeRADIUS;"
+              " session actions and port names use them right away."
+              % (serial, len(applied), "" if len(applied) == 1 else "s"), "success")
+    else:
+        flash("Catalog %d accepted: %d profile%s updated." % (serial, len(applied), "" if len(applied) == 1 else "s"),
+              "success")
+    return redirect(url_for("profiles.index"))
+
+
+@bp.route("/catalog/import", methods=["GET", "POST"])
+@role_required("admin")
+def catalog_import():
+    """A signed catalog (.json and .sig) for a server without access to GitHub."""
+    if request.method == "GET":
+        if not g.session.get("stepup_ok"):
+            return redirect(url_for("auth.stepup", next=request.path))
+        return render_template("profiles/catalog_import.html", errors=[])
+    body = sig = b""
+    up, up_sig = request.files.get("catalog"), request.files.get("signature")
+    if up and up.filename:
+        body = up.read(profile_catalog.MAX_BODY + 1)
+    if up_sig and up_sig.filename:
+        sig = up_sig.read(MAX_CATALOG_SIG + 1)
+    resp = _stepup("profiles/catalog_import.html", errors=[])
+    if resp:
+        return resp
+    errors = []
+    if not body or not sig:
+        errors.append("Choose the catalog file and its signature file (.sig).")
+    else:
+        try:
+            cat, kept, msg = profile_catalog.receive(body, sig, _pubkey(), "import")
+        except profile_catalog.CatalogError as e:
+            errors.append(str(e))
+    if errors:
+        ev("profile.catalog_import", success=False, object_type="profile_catalog", detail={"error": errors[0][:300]})
+        return render_template("profiles/catalog_import.html", errors=errors), 400
+    ev("profile.catalog_import", object_type="profile_catalog", object_id=str(cat["serial"]),
+       detail={"serial": cat["serial"], "issued": cat["issued"], "kept": kept})
+    flash(msg if not kept else "Catalog %d imported. Review it below." % cat["serial"], "success" if kept else "info")
+    return redirect(url_for("profiles.catalog_review"))

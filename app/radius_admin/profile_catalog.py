@@ -288,3 +288,17 @@ def request_check(conn=None, now=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     db.execute("""INSERT INTO ui.profile_catalog (id, requested_at) VALUES (1, %s)
                   ON CONFLICT (id) DO UPDATE SET requested_at = EXCLUDED.requested_at""", (now,), conn=conn)
+
+
+CHECK_WAIT = datetime.timedelta(minutes=5)       # a requested download that takes longer has stalled
+CHECK_STALE = datetime.timedelta(hours=1)        # after this the stalled note is forgotten
+
+
+def check_progress(st, now=None):
+    """'running' while an admin's request has no recorded result yet (for CHECK_WAIT),
+    'stalled' when it got none within that time (until CHECK_STALE), otherwise ''."""
+    req = st.get("requested_at")
+    if req is None or (st.get("checked_at") is not None and st["checked_at"] >= req):
+        return ""
+    age = (now or datetime.datetime.now(datetime.timezone.utc)) - req
+    return "running" if age < CHECK_WAIT else ("stalled" if age < CHECK_STALE else "")

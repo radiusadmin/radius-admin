@@ -1618,7 +1618,12 @@ openssl dgst -sha384 -verify /usr/local/share/radius-admin/update-signing.pem \
     -signature vendor-profiles-catalog.json.sig vendor-profiles-catalog.json
 ```
 
-**On a server.** The update check log (`journalctl -u radius-admin-update-check`) has a
+**On a server.** Device profiles shows a *Profile updates* panel to admins: **Check for profile
+updates** downloads now (also when update checks are off), **Review and accept** lists what would
+change (new, changed with each field before and after, withdrawn, and the clients using each) and
+accepts with step-up. Apply afterwards when a changed profile is in use. A server without access
+to GitHub: download `vendor-profiles-catalog.json` and `.sig` from the `profiles-catalog` release
+elsewhere and use **Import catalog file**. The update check log (`journalctl -u radius-admin-update-check`) has a
 `profiles catalog:` line for each run: received, already on this server, not newer, checked less
 than a day ago, update checks are off, or the reason a download or signature check failed. A
 proxy in `/etc/radius-admin/update.env` applies to this download too.

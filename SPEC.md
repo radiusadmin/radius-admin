@@ -1194,6 +1194,7 @@ meta refresh stays only inside `<noscript>`, so every page still works without J
   | Session action (CoA), its own page | `/sessions/coa/<id>/status` (signed in) | `ui.coa_request.done_at` set (rows of the sessions page: section 24) |
   | Switch monitoring, Refresh now | `/switch-monitoring/refresh/status` (operator) | every switch has `ui.switch_status.polled_at` ≥ `refresh_requested_at`, or 3 min passed |
   | Alerts, Send test alert | `/alerts/test/status` (admin) | a `test` alert opened at or after `test_requested_at`, or 2 min passed |
+  | Device profiles, Check for profile updates | `/profiles/catalog/status` (admin) | `ui.profile_catalog.checked_at` ≥ `requested_at`, or 5 min passed (the panel then says the check did not finish; forgotten after 1 h) |
 
   "Results appear within a minute" and "This page refreshes by itself" are gone from these
   pages (Refresh now from the clients page keeps its message).
@@ -2127,8 +2128,8 @@ anything read-only, slow anything down, affect RADIUS, or contact a server.
 
 Built-in vendor profiles (section 26) can be corrected or added between releases: the project
 publishes a signed profiles catalog, and an admin accepts it on the server. This step adds the
-catalog format, the maintainer tool, verification in the app, storage, the download and the
-publishing workflow; the Device profiles page follows in the next step. Nothing is ever used without an admin accepting it.
+catalog format, the maintainer tool, verification in the app, storage, the download, the
+publishing workflow and the review on the Device profiles page. Nothing is ever used without an admin accepting it.
 
 - **Revisions.** `app/radius_admin/vendor_profiles/_catalog.json` (its name never matches a
   profile id) records `{"format": 1, "serial": N, "profiles": {id: {"revision", "sha256",
@@ -2191,6 +2192,23 @@ publishing workflow; the Device profiles page follows in the next step. Nothing 
   existing helper action `update_check`, no protocol change). The result goes through `receive`
   (download), `checked_at`/`check_ok`/`check_error` record it, and audit `profile.catalog_check`
   (actor "update check") records a received catalog (serial, issued, requested) or a failure.
+- **Pages** (`views/profiles.py`, admins only; viewers and operators see nothing of the catalog).
+  The profile list starts with a *Profile updates* panel: a catalog to review ("Catalog N updates
+  K built-in profiles", link to the review), "changes no profile", or up to date (catalog in use =
+  the higher of the accepted and the shipped serial); the last check and its error; **Check for profile updates** (`POST
+  /profiles/catalog/check`: `request_check`, then helper `update_check`; audit
+  `profile.catalog_request`; busy spinner, then while the request is unanswered a busy button and
+  a live status asking `/profiles/catalog/status`, section 23, that reloads the page once the
+  download recorded its result; its text is for screen readers only (`live-silent`), so the
+  spinner in the button is the only visible sign, until it times out and shows why) and **Import catalog file**. Withdrawn profiles carry a *Withdrawn*
+  tag. `/profiles/catalog` lists every entry with its kind, the revision change, the number of
+  clients using it and, for changed and withdrawn ones, the field-by-field diff (Now / After), and
+  an Accept form with the reviewed serial. `POST /profiles/catalog/accept` needs a current step-up
+  (inline step-up fields otherwise, 401); audit `profile.catalog_accept` (serial, each applied
+  profile's kind and revision; failures too); the message says to Apply when a changed or
+  withdrawn profile is in use. `/profiles/catalog/import` (step-up) takes the catalog and its `.sig`
+  as two files (≤ 512 KiB / 1 KiB) for servers without access to GitHub: `receive` (import), audit
+  `profile.catalog_import` (serial, issued, kept; failures too), then the review.
 
 ## 33. Change (2026-12-01): directory (LDAP) connection managed in the portal
 

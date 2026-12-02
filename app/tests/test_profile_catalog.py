@@ -3,6 +3,7 @@ format checks, the serial ratchet, what accepting would change, and the preceden
 built-in profiles over the shipped files (vendors.catalog)."""
 import copy
 import json
+import re
 
 import psycopg2
 import pytest
@@ -363,3 +364,149 @@ def test_a_failed_download_is_recorded(fetch, conn):
     serve(entry(), key=ec.generate_private_key(ec.SECP384R1()))
     assert "signature" in run(hours=25)
     assert pc.state(conn)["serial"] is None and "signature" in pc.state(conn)["check_error"]
+
+
+# ------------------------------------------------------------------ Device profiles page (admins)
+@pytest.fixture
+def portal(app, tmp_path, superconn):
+    pub = tmp_path / "update-signing.pem"
+    pub.write_bytes(PUB.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    app.config["RA"]["update_pubkey"] = str(pub)
+
+    def keep(*entries, **kw):
+        """A catalog as if the update check had downloaded it."""
+        b, s = signed(*entries, **kw)
+        c = psycopg2.connect(APP_DSN)
+        try:
+            pc.receive(b, s, PUB, "download", conn=c)
+            c.commit()
+        finally:
+            c.close()
+    return keep
+
+
+def _changed_c1300(port=3799):
+    p = profile()
+    p["coa"]["port"] = port
+    return entry(doc=p, revision=vendors.shipped_revision("cisco-c1300") + 1)
+
+
+def _acts(superconn, action):
+    with superconn.cursor() as cur:
+        cur.execute("SELECT success, object_id, detail FROM ui.audit_log WHERE action = %s ORDER BY id", (action,))
+        return cur.fetchall()
+
+
+def test_profile_list_shows_the_catalog_panel_to_admins_only(app, browser, superconn, logged_in, portal):
+    logged_in("viewer", username="v1")
+    assert "Profile updates" not in browser.text(browser.get("/profiles/"))
+    assert browser.get("/profiles/catalog").status_code == 403
+    browser.post("/logout", {}, csrf_page="/profiles/")
+    logged_in("admin")
+    t = browser.text(browser.get("/profiles/"))
+    assert "Built-in profiles are up to date (catalog %d)" % SHIPPED in t and "Not checked yet" in t
+    portal(_changed_c1300(), entry("new-ap", revision=1))
+    t = browser.text(browser.get("/profiles/"))
+    assert "Catalog %d updates 2 built-in profiles" % (SHIPPED + 1) in t and "Review and accept" in t
+
+
+def test_check_now_starts_the_update_check(app, browser, superconn, logged_in, portal):
+    logged_in("admin")
+    r = browser.post("/profiles/catalog/check", {}, csrf_page="/profiles/")
+    assert r.status_code == 302
+    assert any(c.get("action") == "update_check" for c in app.fake_helper.requests)
+    assert _acts(superconn, "profile.catalog_request")[-1][0] is True
+    with superconn.cursor() as cur:
+        cur.execute("SELECT requested_at IS NOT NULL FROM ui.profile_catalog")
+        assert cur.fetchone() == (True,)
+    # the page shows a spinner and asks the status URL instead of telling the admin to reload
+    t = browser.text(browser.get("/profiles/"))
+    assert 'data-live="/profiles/catalog/status"' in t and "Checking…" in t and "Reload this page" not in t.split("data-live-timeout")[0]
+    assert re.search(r'class="live-status [^"]*live-silent[^"]*" role="status" data-live="/profiles/catalog/status"', t)
+    assert browser.get("/profiles/catalog/status").get_json() == {"done": False,
+                                                                   "message": "Checking for profile updates…"}
+    # the update check records its result: done, and the page shows it
+    with superconn.cursor() as cur:
+        cur.execute("UPDATE ui.profile_catalog SET checked_at = now(), check_ok = true")
+    assert browser.get("/profiles/catalog/status").get_json()["done"] is True
+    t = browser.text(browser.get("/profiles/"))
+    assert "data-live=" not in t and "Last checked" in t
+    # a request that got no answer within five minutes is reported, not spun forever
+    with superconn.cursor() as cur:
+        cur.execute("UPDATE ui.profile_catalog SET requested_at = now() - interval '6 minutes', checked_at = NULL")
+    assert browser.get("/profiles/catalog/status").get_json()["done"] is True
+    assert "did not finish within five minutes" in browser.text(browser.get("/profiles/"))
+
+
+def test_review_and_accept(app, browser, superconn, logged_in, portal):
+    from test_operations import _client
+    cid = _client(superconn, "sw1", "192.0.2.10")
+    portal(_changed_c1300(), entry("new-ap", revision=1),
+           entry("generic-rfc", revision=vendors.shipped_revision("generic-rfc") + 1, withdrawn=True))
+    logged_in("admin")
+    t = browser.text(browser.get("/profiles/catalog"))
+    assert "Catalog %d" % (SHIPPED + 1) in t and ">New<" in t and ">Changed<" in t and ">Withdrawn<" in t
+    assert "coa.port" in t and "3799" in t and "Accepting updates 3 profiles" in t
+    assert "1 client" in t          # sw1 uses the default, cisco-c1300
+    # nothing changed yet
+    assert "new-ap" not in browser.text(browser.get("/clients/%d/edit" % cid))
+    r = browser.post("/profiles/catalog/accept", {"serial": str(SHIPPED + 1)}, csrf_page="/profiles/catalog")
+    assert r.status_code == 302, browser.text(r)[:2000]
+    t = browser.text(browser.get("/profiles/"))
+    assert "Apply changes" in t and "up to date (catalog %d)" % (SHIPPED + 1) in t
+    assert "Withdrawn" in t and "New-Ap" in t
+    ok, oid, detail = _acts(superconn, "profile.catalog_accept")[-1]
+    assert ok and oid == str(SHIPPED + 1)
+    assert detail["profiles"]["cisco-c1300"]["kind"] == "changed" and detail["profiles"]["new-ap"]["kind"] == "new"
+    # the new profile is a built-in one: offered to clients, read-only, not deletable
+    assert 'value="new-ap"' in browser.text(browser.get("/clients/%d/edit" % cid))
+    t = browser.text(browser.get("/profiles/new-ap"))
+    assert "Built-in" in t or "built-in" in t
+    assert browser.post("/profiles/new-ap/delete", {}, csrf_page="/profiles/").status_code == 404
+    # a second accept of the same serial is refused
+    r = browser.post("/profiles/catalog/accept", {"serial": str(SHIPPED + 1)}, csrf_page="/profiles/catalog")
+    assert r.status_code == 302 and _acts(superconn, "profile.catalog_accept")[-1][0] is False
+
+
+def test_accept_needs_a_current_stepup(app, browser, superconn, logged_in, portal):
+    portal(_changed_c1300())
+    logged_in("admin")
+    with superconn.cursor() as cur:
+        cur.execute("UPDATE ui.session SET stepup_at = now() - interval '1 day'")
+    r = browser.post("/profiles/catalog/accept", {"serial": str(SHIPPED + 1)}, csrf_page="/profiles/catalog")
+    assert r.status_code == 401 and "Confirm it" in browser.text(r)
+    assert vendors.catalog(psycopg2.connect(APP_DSN))["cisco-c1300"]["coa"]["port"] == 1700
+
+
+def test_import_a_signed_catalog(app, browser, superconn, logged_in, portal):
+    import io
+    from conftest import BASE_URL, ORIGIN
+    logged_in("admin")
+    b, s = signed(entry("new-ap", revision=1))
+
+    def up(body, sig):
+        tok = browser.csrf_from("/profiles/catalog/import")
+        return browser.c.post("/profiles/catalog/import", base_url=BASE_URL, content_type="multipart/form-data",
+                              headers={"Origin": ORIGIN, "X-Real-IP": browser.ip},
+                              data={"csrf_token": tok, "catalog": (io.BytesIO(body), "c.json"),
+                                    "signature": (io.BytesIO(sig), "c.json.sig")})
+    r = up(b, sign(b, ec.generate_private_key(ec.SECP384R1())))
+    assert r.status_code == 400 and "signature is not valid" in r.get_data(as_text=True)
+    assert _acts(superconn, "profile.catalog_import")[-1][0] is False
+    r = up(b, s)
+    assert r.status_code == 302
+    assert pc.state(psycopg2.connect(APP_DSN))["source"] == "import"
+    assert "New-Ap" in browser.text(browser.get("/profiles/catalog"))
+    assert _acts(superconn, "profile.catalog_import")[-1][2]["kept"] is True
+
+
+def test_check_progress():
+    import datetime
+    t = datetime.datetime(2026, 12, 2, 9, tzinfo=datetime.timezone.utc)
+    m = datetime.timedelta(minutes=1)
+    assert pc.check_progress({"requested_at": None, "checked_at": None}, t) == ""
+    assert pc.check_progress({"requested_at": t, "checked_at": None}, t + m) == "running"
+    assert pc.check_progress({"requested_at": t, "checked_at": t - m}, t + m) == "running"
+    assert pc.check_progress({"requested_at": t, "checked_at": t + m}, t + 2 * m) == ""
+    assert pc.check_progress({"requested_at": t, "checked_at": None}, t + 6 * m) == "stalled"
+    assert pc.check_progress({"requested_at": t, "checked_at": None}, t + 61 * m) == ""
