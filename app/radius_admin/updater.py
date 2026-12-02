@@ -21,7 +21,7 @@ import sys
 import urllib.error
 import urllib.request
 
-from . import audit, db, helper_client, versions
+from . import audit, db, helper_client, profile_catalog, versions
 from .config import ConfigError, load_config
 from .services import get_settings
 
@@ -285,6 +285,52 @@ def auto_install(cfg, conn, version, restarts, now):
     return "install started" if r.get("ok") else "install refused: %s" % r.get("message")
 
 
+# ---------------------------------------------------------------- profiles catalog (SPEC section 32)
+PROFILES_TAG = "profiles-catalog"
+PROFILES_FILE = "vendor-profiles-catalog.json"
+
+
+def profiles_url(cfg, name):
+    """The fixed release asset the project publishes the signed profiles catalog as."""
+    return "https://github.com/%s/releases/download/%s/%s" % (cfg["update_repo"], PROFILES_TAG, name)
+
+
+def check_profiles(cfg, conn, utcnow=None):
+    """Download the signed profiles catalog when due: once a day while update checks are on,
+    and whenever an admin asked (also when they are off). The catalog is verified and kept
+    for an admin to review; nothing is used until accepted. Returns a short summary."""
+    utcnow = utcnow or datetime.datetime.now(datetime.timezone.utc)
+    mode = get_settings(conn)["update"]["mode"]
+    st = profile_catalog.state(conn)
+    last, requested = st["checked_at"], st["requested_at"]
+    asked = requested is not None and (last is None or requested > last)
+    if not asked:
+        if mode not in MODES or mode == "off":
+            return "profiles catalog: update checks are off, GitHub not contacted"
+        if last is not None and utcnow - last < NOTIFY_INTERVAL:
+            return "profiles catalog: checked less than a day ago"
+    try:
+        key = profile_catalog.load_pubkey(cfg["update_pubkey"])
+        body = http_get(profiles_url(cfg, PROFILES_FILE), profile_catalog.MAX_BODY, "application/octet-stream")
+        sig = http_get(profiles_url(cfg, PROFILES_FILE + ".sig"), profile_catalog.MAX_SIGNATURE,
+                       "application/octet-stream")
+        cat, kept, msg = profile_catalog.receive(body, sig, key, "download", conn=conn, now=utcnow)
+    except (UpdateError, profile_catalog.CatalogError, OSError) as e:
+        conn.rollback()
+        profile_catalog.record_check(False, str(e), conn=conn, now=utcnow)
+        audit.write("profile.catalog_check", success=False, actor="update check", object_type="profile_catalog",
+                    detail={"error": str(e)[:300], "requested": asked}, conn=conn)
+        conn.commit()
+        return "profiles catalog: check failed: %s" % e
+    profile_catalog.record_check(True, conn=conn, now=utcnow)
+    if kept:
+        audit.write("profile.catalog_check", actor="update check", object_type="profile_catalog",
+                    object_id=str(cat["serial"]), detail={"serial": cat["serial"], "issued": cat["issued"],
+                                                          "requested": asked}, conn=conn)
+    conn.commit()
+    return "profiles catalog: " + msg
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv != ["check"]:
@@ -299,10 +345,18 @@ def main(argv=None):
     conn = db.connect(cfg["db_dsn"])
     try:
         msg = check(cfg, conn)
+        print(msg)
+        audit.log_syslog("update check: " + msg)
+        # the profiles catalog is independent: a failed release check does not stop it
+        try:
+            pmsg = check_profiles(cfg, conn)
+        except Exception as e:          # never let it turn a good update check into a failure
+            conn.rollback()
+            pmsg = "profiles catalog: %s" % e
+        print(pmsg)
+        audit.log_syslog("update check: " + pmsg)
     finally:
         conn.close()
-    print(msg)
-    audit.log_syslog("update check: " + msg)
     return 0
 
 

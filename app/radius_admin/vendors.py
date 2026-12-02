@@ -12,7 +12,14 @@ The same validated form is what export_json() writes and what an import reads ba
 Custom profiles, created in the portal or imported, are stored validated in ui.vendor_profile;
 catalog() returns the built-in ones plus those. Custom profiles are always "unverified" and
 may not reuse a built-in id.
+
+Built-in profiles can also come from the signed profiles catalog (profile_catalog.py, SPEC
+section 32), accepted by an admin into ui.vendor_profile_builtin. Each built-in profile has a
+revision: the shipped one in vendor_profiles/_catalog.json, the stored one in its row. The
+higher revision wins, so a package upgrade that ships a newer revision replaces an older
+stored copy, and a stored copy replaces an older shipped file.
 """
+import hashlib
 import json
 import os
 import re
@@ -21,6 +28,10 @@ import urllib.parse
 FORMAT = 1
 DEFAULT_ID = "cisco-c1300"
 BUILTIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor_profiles")
+# Revisions of the shipped profiles and the serial of the catalog this release carries
+# (tools/profiles/catalog.py keeps it in step with the profile files). Its name does not
+# match _ID_RE, so it is never taken for a profile.
+INDEX_FILE = "_catalog.json"
 
 STATUSES = ("supported", "unverified")
 REPLY_LISTS = ("vlan", "admin_full")       # required, each with at least one attribute
@@ -235,6 +246,17 @@ def validate(doc):
 # ---------------------------------------------------------------- loading
 
 _builtin_cache = {}
+_index_cache = {}
+
+
+class Catalog(dict):
+    """{id: profile}, as catalog() returns it; `builtin` holds the ids of built-in profiles
+    (shipped or from the signed catalog) and `withdrawn` those the signed catalog withdrew."""
+
+    def __init__(self, *args, builtin=(), withdrawn=()):
+        super().__init__(*args)
+        self.builtin = frozenset(builtin)
+        self.withdrawn = frozenset(withdrawn)
 
 
 def valid_id(pid):
@@ -242,6 +264,7 @@ def valid_id(pid):
 
 
 def builtin_ids():
+    """Ids of the profiles this release ships (files in vendor_profiles/)."""
     return sorted(f[:-5] for f in os.listdir(BUILTIN_DIR) if f.endswith(".json") and _ID_RE.fullmatch(f[:-5]))
 
 
@@ -262,29 +285,107 @@ def default():
     return builtin(DEFAULT_ID)
 
 
-def is_builtin(pid):
-    return valid_id(pid) and pid in builtin_ids()
+def is_builtin(pid, cat=None):
+    """Whether `pid` names a built-in profile: a shipped one, or (with a catalog() result) one
+    accepted from the signed profiles catalog."""
+    if not valid_id(pid):
+        return False
+    return pid in getattr(cat, "builtin", ()) or pid in builtin_ids()
 
 
-def custom_profiles(conn=None):
+def canonical(profile):
+    """The byte form a profile's SHA-256 is taken over (validated, sorted keys, no spaces)."""
+    return json.dumps(validate(profile), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def doc_sha256(profile):
+    return hashlib.sha256(canonical(profile)).hexdigest()
+
+
+def shipped_index():
+    """vendor_profiles/_catalog.json: {"serial": N, "profiles": {id: {"revision", "sha256"}}}.
+    A missing or unreadable index counts as serial 0, revision 1 for every shipped profile."""
+    path = os.path.join(BUILTIN_DIR, INDEX_FILE)
+    try:
+        key = os.stat(path).st_mtime_ns
+    except OSError:
+        key = None
+    if _index_cache.get("key") != key or "index" not in _index_cache:
+        idx = {"serial": 0, "profiles": {}}
+        if key is not None:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if (isinstance(raw, dict) and raw.get("format") == 1 and isinstance(raw.get("serial"), int)
+                        and isinstance(raw.get("profiles"), dict)):
+                    idx = {"serial": raw["serial"], "profiles": {
+                        k: v for k, v in raw["profiles"].items()
+                        if valid_id(k) and isinstance(v, dict) and isinstance(v.get("revision"), int)}}
+            except (OSError, ValueError):
+                pass
+        _index_cache.update(key=key, index=idx)
+    return _index_cache["index"]
+
+
+def shipped_revision(pid):
+    entry = shipped_index()["profiles"].get(pid)
+    return entry["revision"] if entry else 1
+
+
+def stored_builtins(conn=None):
+    """{id: {"revision", "withdrawn", "profile"}} accepted from the signed profiles catalog
+    (ui.vendor_profile_builtin), each validated again; a row that no longer validates or
+    names another id is left out."""
+    from . import db
+    out = {}
+    # optional: the table arrives with the sql phase of the release that reads it
+    for r in db.query_optional("SELECT id, revision, withdrawn, doc FROM ui.vendor_profile_builtin ORDER BY id",
+                               conn=conn):
+        try:
+            p = validate(r["doc"])
+        except ProfileError:
+            continue
+        if p["id"] == r["id"]:
+            out[p["id"]] = {"revision": r["revision"], "withdrawn": r["withdrawn"], "profile": p}
+    return out
+
+
+def effective_builtins(stored):
+    """({id: profile}, withdrawn ids): the shipped profiles, each replaced by its stored copy
+    when that has a higher revision, plus profiles only the signed catalog has."""
+    out = {i: builtin(i) for i in builtin_ids()}
+    withdrawn = set()
+    for pid, s in stored.items():
+        if pid in out and s["revision"] <= shipped_revision(pid):
+            continue
+        out[pid] = s["profile"]
+        if s["withdrawn"]:
+            withdrawn.add(pid)
+    return out, withdrawn
+
+
+def custom_profiles(conn=None, builtin_set=None):
     """{id: profile} stored in ui.vendor_profile, each validated again (a row that no longer
     validates, or that uses a built-in id, is left out)."""
     from . import db
+    taken = set(builtin_ids()) if builtin_set is None else set(builtin_set)
     out = {}
     for r in db.query("SELECT id, doc FROM ui.vendor_profile ORDER BY id", conn=conn):
         try:
             p = validate(r["doc"])
         except ProfileError:
             continue
-        if p["id"] == r["id"] and not is_builtin(p["id"]):
+        if p["id"] == r["id"] and p["id"] not in taken:
             out[p["id"]] = p
     return out
 
 
 def catalog(conn=None):
-    """{id: profile}: the built-in profiles and the custom ones (SPEC section 26)."""
-    cat = {i: builtin(i) for i in builtin_ids()}
-    cat.update(custom_profiles(conn))
+    """Catalog {id: profile}: the built-in profiles (shipped, or newer from the signed
+    profiles catalog) and the custom ones (SPEC sections 26 and 32)."""
+    builtins, withdrawn = effective_builtins(stored_builtins(conn))
+    cat = Catalog(builtins, builtin=builtins, withdrawn=withdrawn)
+    cat.update(custom_profiles(conn, builtin_set=cat.builtin))
     return cat
 
 
@@ -299,12 +400,15 @@ def resolve(pid, default_id=None, cat=None):
     return cat[pid]
 
 
-def choices(cat=None):
+def choices(cat=None, keep=None, all_profiles=False):
     """[(id, label, status)] of the profiles a client can use, default first, then built-in
-    ones, then custom ones (labelled so)."""
+    ones, then custom ones (labelled so). A profile the signed catalog withdrew is left out
+    unless it is `keep` (the one a client already uses) or `all_profiles` is set."""
     cat = cat if cat is not None else {i: builtin(i) for i in builtin_ids()}
-    ids = sorted(cat, key=lambda i: (i != DEFAULT_ID, not is_builtin(i), cat[i]["label"].lower()))
-    return [(i, cat[i]["label"] + ("" if is_builtin(i) else " (custom)"), cat[i]["status"]) for i in ids]
+    withdrawn = () if all_profiles else getattr(cat, "withdrawn", ())
+    ids = [i for i in cat if i not in withdrawn or i == keep]
+    ids.sort(key=lambda i: (i != DEFAULT_ID, not is_builtin(i, cat), cat[i]["label"].lower()))
+    return [(i, cat[i]["label"] + ("" if is_builtin(i, cat) else " (custom)"), cat[i]["status"]) for i in ids]
 
 
 def load_default_id(conn=None, cat=None):

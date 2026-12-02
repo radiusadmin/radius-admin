@@ -20,6 +20,13 @@ release, so previews sort after it.
   unlang primer, ready-made examples with an *Insert* button, what Save refuses and why, the
   save → validate → apply steps, and troubleshooting. Every example is checked by FreeRADIUS in
   the test bench.
+- **Built-in device profiles updated between releases.** The project can publish new or
+  corrected built-in profiles in a signed catalog. Servers download it with their update check
+  (or when an admin presses *Check for profile updates* on Device profiles, also with update
+  checks off), check its signature with the update key, and show what would change: new
+  profiles, changed ones field by field, withdrawn ones, and how many clients use each. Nothing
+  changes until an admin accepts it. A withdrawn profile stays on the clients that use it but is
+  no longer offered. Servers without access to GitHub can import the catalog file.
 
 ### Changed
 - **Single sign-on asks which account to use.** Signing in with SSO now opens the identity

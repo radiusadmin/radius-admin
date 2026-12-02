@@ -55,7 +55,7 @@ def get_settings(conn=None):
     rows = db.query("SELECT key, value FROM ui.setting", conn=conn)
     raw = {r["key"]: r["value"] for r in rows}
     default_profile = raw.get("default_vendor_profile", "")
-    if default_profile not in vendors.builtin_ids() and default_profile not in vendors.custom_profiles(conn):
+    if default_profile not in vendors.builtin_ids() and default_profile not in vendors.catalog(conn):
         default_profile = vendors.DEFAULT_ID
     return {
         # vendor profile of clients that do not name one (SPEC section 26)

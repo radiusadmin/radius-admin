@@ -739,6 +739,9 @@ table.rules-table td { overflow-wrap: anywhere; }
 .live-status > .spinner { color: var(--teal); }
 .live-status.live-stopped > .spinner, .live-quiet > .spinner { display: none; }
 .update-check .live-status { margin: 0; }
+/* A live status whose only visible sign is the busy button: read by screen readers while it
+   runs, shown (with its timeout text) once it stops waiting */
+.live-silent:not(.live-stopped) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .live-offline { color: var(--amber); }
 .update-progress { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
 .update-progress .live-status { margin: 0; }
@@ -886,3 +889,10 @@ details.disclose > form { margin-top: .5rem; }
   .help-table td.mono { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) { .help-book[open] { animation: none; } }
+/* Device profiles: signed profiles catalog (SPEC section 32) */
+.catalog-panel h2 { margin-top: 0; }
+.catalog-panel .actions { margin-top: .5rem; }
+details.catalog-diff { margin-top: .35rem; }
+details.catalog-diff summary { cursor: pointer; font-size: .85rem; color: var(--ink-soft); }
+details.catalog-diff table { margin-top: .35rem; }
+details.catalog-diff td.mono { overflow-wrap: anywhere; }
