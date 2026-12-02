@@ -28,7 +28,7 @@ def make_ready(app, superconn):
 def test_dashboard_strip_until_finished(app, browser, superconn, logged_in):
     logged_in("admin")
     t = browser.text(browser.get("/dashboard"))
-    assert "Finish setting up this server" in t and "2 of 6 required steps done" in t   # FreeRADIUS is up, licence answered
+    assert "Finish setting up this server" in t and "2 of 6 required steps done" in t   # FreeRADIUS is up, license answered
     t = browser.text(browser.get("/setup/"))
     assert "Still the example network 192.0.2.0/24" in t and "disabled" in t.split("Finish setup")[0][-80:]
     r = browser.post("/setup/", {"action": "finish"})

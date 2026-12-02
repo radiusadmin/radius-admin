@@ -12,7 +12,9 @@
 #   * The only request inputs are "action" (fixed set), "backup_id" (strict regex),
 #     for update_install, "version" (strict regex), "allow_downgrade" and "actor", and
 #     for update_log, "offset" (a non-negative integer; the log is the one named in the
-#     helper's own update-state.json, re-checked against update_log_dir).
+#     helper's own update-state.json, re-checked against update_log_dir), and for ldap_test,
+#     "directory" (the strict document of the staged directory file, SPEC section 33; it
+#     names servers to log in to, never a path or a program).
 #   * Updates (SPEC section 16): the downloaded manifest is copied into the helper's own
 #     directory and its ECDSA P-384 signature verified there with the pinned public key
 #     from helper.conf, then the bundle's SHA-384 against the manifest; only then is the
@@ -63,7 +65,8 @@ SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"}
 ACTIONS = ("status", "validate", "apply", "rollback", "update_status", "update_check",
            "update_install", "update_log", "integration_status", "integration_catalog",
            "integration_preflight", "integration_fetch", "integration_install", "integration_log",
-           "integration_remove", "integration_test", "integration_push_test", "cert_status")
+           "integration_remove", "integration_test", "integration_push_test", "cert_status",
+           "ldap_status", "ldap_test")
 UPDATE_VERSION_RE = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:-(dev|rc)\.(\d{1,6}))?\Z")
 UPDATE_CHANNELS = ("main", "testing", "dev")
 UPDATE_LOG_RE = re.compile(r"^update-\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:dev|rc)\.\d{1,6})?-\d{8}T\d{6}Z\.log\Z")
@@ -146,6 +149,11 @@ CONFIG_DEFAULTS = {
     # this IP:port instead (the certificate must still name api_host) and trust this CA file.
     "duo_api_connect": "",
     "duo_api_cafile": "",
+    # directory login test (SPEC section 33): the bundled package's ra-ldapwhoami (OpenSSL, like its
+    # rlm_ldap) when installed, else ldap-utils' ldapwhoami; the CA directory of "system" trust
+    "ldapwhoami_bundled": "/opt/radius-admin-freeradius/libexec/ra-ldapwhoami",
+    "ldapwhoami": "/usr/bin/ldapwhoami",
+    "ldap_system_ca_dir": "/etc/ssl/certs",
 }
 # Worst case for apply with defaults: lock 10 + validate 30 + (restart 20 + wait 15)
 # + rollback (restart 20 + wait 15) = 110 s, inside the app's helper_timeout (120 s).
@@ -195,7 +203,8 @@ def load_config(path):
     for key in ("radiusd", "raddb", "staging_dir", "work_dir", "systemctl", "runuser",
                 "ss", "fips_file", "update_dir", "update_pubkey", "openssl", "build_file", "portal_site",
                 "update_log_dir", "integration_dir", "integration_catalog", "integration_log_dir", "duo_dir",
-                "portal_tls_dir", "nginx", "systemd_run"):
+                "portal_tls_dir", "nginx", "systemd_run", "ldapwhoami_bundled", "ldapwhoami",
+                "ldap_system_ca_dir"):
         cfg[key] = _abs(cfg, key)
     if not re.match(r"^[A-Za-z0-9@_.:-]{1,128}$", cfg["service"]):
         raise HelperError("helper.conf: invalid service name")
@@ -261,12 +270,13 @@ def log(level, msg):
 
 # --------------------------------------------------------------------------- subprocess
 
-def run(argv, timeout, input_data=None):
-    """Run a fixed program (argv[0] from config) with a clean env. Returns (rc, output)."""
+def run(argv, timeout, input_data=None, env=None):
+    """Run a fixed program (argv[0] from config) with a clean env (or `env`, built on SAFE_ENV by
+    the caller). Returns (rc, output)."""
     try:
         p = subprocess.run(argv, stdin=subprocess.DEVNULL if input_data is None else None,
                            input=input_data, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           env=SAFE_ENV, cwd="/", timeout=timeout, close_fds=True,
+                           env=env if env is not None else SAFE_ENV, cwd="/", timeout=timeout, close_fds=True,
                            start_new_session=True)
         return p.returncode, p.stdout.decode("utf-8", "replace")
     except subprocess.TimeoutExpired as e:
@@ -1295,8 +1305,11 @@ OCSP_URL_RE = re.compile(r"\Ahttps?://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?(/[A-Za-
 PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]{1,20000}?\n-----END CERTIFICATE-----")
 PEM_KEY_RE = re.compile(r"\A-----BEGIN (EC |RSA |)PRIVATE KEY-----\n[A-Za-z0-9+/=\n]{1,20000}?\n-----END \1PRIVATE KEY-----\n?\Z")
 # The files a certificate change can touch, by name (backups and responses use these names)
-CERT_FILES = ("eap_cert", "eap_key", "eap_ca", "eap_conf", "portal_cert", "portal_key", "portal_ca")
-FR_CERT_FILES = ("eap_cert", "eap_key", "eap_ca", "eap_conf")
+# (ldap_conf and ldap_ca come from the staged directory file, SPEC section 33)
+CERT_FILES = ("eap_cert", "eap_key", "eap_ca", "eap_conf", "portal_cert", "portal_key", "portal_ca",
+              "ldap_conf", "ldap_ca")
+FR_CERT_FILES = ("eap_cert", "eap_key", "eap_ca", "eap_conf", "ldap_conf", "ldap_ca")
+KEEP_MODE_FILES = ("eap_conf", "ldap_conf")
 PORTAL_CERT_FILES = ("portal_cert", "portal_key", "portal_ca")
 MAX_CERT_PEM = 64 * 1024
 
@@ -1310,6 +1323,9 @@ def cert_target(cfg, name):
             "eap_ca": (os.path.join(site, "ca.pem"), 0, g, 0o640, "certs/site/ca.pem"),
             "eap_conf": (os.path.join(cfg["raddb"], "mods-available", "eap"), 0, g, 0o640,
                          "mods-available/eap"),
+            "ldap_conf": (os.path.join(cfg["raddb"], "mods-available", "ldap"), 0, g, 0o640,
+                          "mods-available/ldap"),
+            "ldap_ca": (os.path.join(site, "ldap-ca.pem"), 0, g, 0o640, "certs/site/ldap-ca.pem"),
             "portal_cert": (os.path.join(tls, "server.crt"), 0, 0, 0o644, None),
             "portal_key": (os.path.join(tls, "server.key"), 0, 0, 0o600, None),
             "portal_ca": (os.path.join(tls, "client-ca.pem"), 0, 0, 0o644, None)}[name]
@@ -1528,7 +1544,8 @@ def read_cert_files(cfg, names):
 
 
 def install_cert_files(cfg, files):
-    """Write (bytes) or remove (None) certificate files; eap_conf keeps the live owner and mode."""
+    """Write (bytes) or remove (None) certificate files; eap_conf and ldap_conf keep the live
+    owner and mode."""
     for name, data in files.items():
         path, uid, gid, mode, _ = cert_target(cfg, name)
         if data is None:
@@ -1538,7 +1555,7 @@ def install_cert_files(cfg, files):
         if not os.path.isdir(d):
             os.makedirs(d, 0o750)
             os.chown(d, 0, gid)
-        if name == "eap_conf" and os.path.exists(path):
+        if name in KEEP_MODE_FILES and os.path.exists(path):
             st = os.lstat(path)
             uid, gid, mode = st.st_uid, st.st_gid, _plain_mode(st)
         atomic_write(path, data, uid, gid, mode)
@@ -1563,7 +1580,7 @@ def overlay_certs(rd, cfg, files):
         atomic_write(p, data, 0, cfg["freerad_gid"], 0o640)
     live = os.path.join(cfg["raddb"], "certs", "site") + "/"
     copy = os.path.join(rd, "certs", "site") + "/"
-    for rel in ("mods-available/eap", CLIENTS_NAME):
+    for rel in ("mods-available/eap", "mods-available/ldap", CLIENTS_NAME):
         p = os.path.join(rd, rel)
         if not os.path.isfile(p) or os.path.islink(p):
             continue
@@ -1640,6 +1657,548 @@ def act_cert_status(cfg, req):
     return r
 
 
+# --------------------------------------------------------------------------- directory (LDAP)
+# SPEC section 33: the directory connection managed in the portal. The staged `directory` file
+# (JSON) names the servers, the transport (LDAPS or StartTLS, never unencrypted), the bind
+# account, the search base, how the directory's certificate is verified and two timeouts. The
+# helper rewrites only those lines of the live mods-available/ldap (sections `ldap` and
+# `ldap ldap_user`), and logs in to the directory with the candidate settings before anything is
+# installed: FreeRADIUS does not start when the LDAP bind fails, and radiusd -XC never contacts
+# the directory.
+
+STAGED_DIRECTORY = "directory"
+DIR_KEYS = {"format", "enabled", "transport", "servers", "identity", "password", "base_dn", "ca",
+            "net_timeout", "res_timeout"}
+DIR_TRANSPORTS = {"ldaps": ("ldaps", 636), "starttls": ("ldap", 389)}
+DIR_CA_MODES = ("keep", "client_ca", "system", "upload")
+DIR_MAX_SERVERS = 8
+DIR_HOST_RE = re.compile(r"(?=.{1,253}\Z)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
+                         r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+# DNs and bind names: no quotes, backslashes, `$` or braces (FreeRADIUS would expand or end the
+# string there) and no control characters. A DN that needs a backslash escape is refused.
+DIR_DN_RE = re.compile(r"[^'\"\\$`{}\x00-\x1f\x7f]{1,512}\Z")
+DIR_OFF_MARK = "radius-admin: directory not configured"      # install.sh ldap_directory_off
+DIR_OFF_SERVER = "ldaps://directory.invalid"
+DIR_OFF_LINES = ("Directory lookups fail (EAP-TLS and", "directory accounts are rejected) until server",
+                 "tls { ca_file } below are this site's", "install.sh --phase freeradius --restart-freeradius")
+DIR_UPLOAD_CA = "${certdir}/site/ldap-ca.pem"
+DIR_CLIENT_CA = "${certdir}/site/ca.pem"
+DIR_TEST_BUDGET = 45        # seconds for all login tests of one request (inside helper_duo_timeout)
+
+
+def check_directory_doc(doc, what="staged directory"):
+    """Check the directory document (staged file or ldap_test request); returns it normalized."""
+    if not isinstance(doc, dict) or doc.get("format") != 1:
+        raise HelperError("%s: format 1 expected" % what)
+    unknown = set(doc) - DIR_KEYS
+    if unknown:
+        raise HelperError("%s: unknown key %s" % (what, sorted(unknown)[0]))
+    if not isinstance(doc.get("enabled"), bool):
+        raise HelperError("%s: enabled must be true or false" % what)
+    if not doc["enabled"]:
+        if set(doc) != {"format", "enabled"}:
+            raise HelperError("%s: a disabled directory has no other settings" % what)
+        return {"format": 1, "enabled": False}
+    need = DIR_KEYS - {"password"}
+    if need - set(doc):
+        raise HelperError("%s: %s missing" % (what, sorted(need - set(doc))[0]))
+    if doc["transport"] not in DIR_TRANSPORTS:
+        raise HelperError("%s: transport must be ldaps or starttls" % what)
+    servers = doc["servers"]
+    if not isinstance(servers, list) or not 1 <= len(servers) <= DIR_MAX_SERVERS:
+        raise HelperError("%s: 1 to %d servers expected" % (what, DIR_MAX_SERVERS))
+    out = []
+    for s in servers:
+        if not isinstance(s, dict) or set(s) != {"host", "port"} or not isinstance(s["host"], str) \
+                or type(s["port"]) is not int or not 1 <= s["port"] <= 65535:
+            raise HelperError("%s: each server is {host, port 1-65535}" % what)
+        host = s["host"]
+        try:
+            ip = ipaddress.ip_address(host)
+            host = str(ip)
+        except ValueError:
+            if not DIR_HOST_RE.match(host):
+                raise HelperError("%s: %r is not a host name or IP address" % (what, host[:64]))
+            host = host.lower()
+        if (host, s["port"]) in [(x["host"], x["port"]) for x in out]:
+            raise HelperError("%s: server %s:%d is listed twice" % (what, host, s["port"]))
+        out.append({"host": host, "port": s["port"]})
+    for key in ("identity", "base_dn"):
+        if not isinstance(doc[key], str) or not DIR_DN_RE.match(doc[key]) or doc[key].strip() != doc[key]:
+            raise HelperError("%s: %s may not contain quotes, backslashes, $, braces or control characters"
+                              % (what, key))
+    if "=" not in doc["base_dn"]:
+        raise HelperError("%s: base_dn must be a DN (dc=example,dc=net)" % what)
+    pw = doc.get("password")
+    if pw is not None:
+        if not isinstance(pw, str) or not 1 <= len(pw) <= 256 or re.search(r"[\x00-\x1f\x7f\\]", pw):
+            raise HelperError("%s: the bind password must be 1-256 characters without backslashes or control"
+                              " characters" % what)
+    ca = doc["ca"]
+    if not isinstance(ca, dict) or ca.get("mode") not in DIR_CA_MODES \
+            or set(ca) != ({"mode", "pem"} if ca.get("mode") == "upload" else {"mode"}):
+        raise HelperError("%s: ca must be {mode: keep|client_ca|system} or {mode: upload, pem}" % what)
+    for key, lo, hi in (("net_timeout", 1, 30), ("res_timeout", 2, 120)):
+        if type(doc[key]) is not int or not lo <= doc[key] <= hi:
+            raise HelperError("%s: %s must be %d-%d seconds" % (what, key, lo, hi))
+    r = dict(doc, servers=out)
+    if pw is None:
+        r.pop("password", None)
+    return r
+
+
+def dir_uri(transport, server):
+    scheme = DIR_TRANSPORTS[transport][0]
+    host = server["host"]
+    if ":" in host:
+        host = "[%s]" % host
+    return "%s://%s:%d" % (scheme, host, server["port"])
+
+
+def _fr_quote(v):
+    """A FreeRADIUS single-quoted string: \\' is a quote (backslashes are refused earlier)."""
+    return "'%s'" % v.replace("'", "\\'")
+
+
+def _fr_unquote(raw):
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        q = raw[0]
+        return raw[1:-1].replace("\\" + q, q)
+    return raw.split()[0] if raw.split() else ""
+
+
+def _conf_code(line):
+    """A config line without its comment (a # outside quotes) and surrounding blanks."""
+    out, q = [], None
+    for ch in line:
+        if q:
+            out.append(ch)
+            if ch == q:
+                q = None
+            continue
+        if ch == "#":
+            break
+        if ch in "'\"`":
+            q = ch
+        out.append(ch)
+    return "".join(out).strip()
+
+
+class ConfLines:
+    """Line-based editing of a FreeRADIUS module file: sections open with a line ending in `{`
+    and close with a line that is `}` (the layout of the files the product ships)."""
+
+    def __init__(self, text):
+        self.lines = text.split("\n")
+
+    def text(self):
+        return "\n".join(self.lines)
+
+    def depths(self):
+        d, out = 0, []
+        for ln in self.lines:
+            c = _conf_code(ln)
+            if c.startswith("}"):
+                d -= 1
+            out.append(d)
+            if c.endswith("{") and not c.startswith("}"):
+                d += 1
+        return out
+
+    def section(self, header_re, parent=None):
+        """(start, end) line indexes of a section (header line, closing line) directly inside
+        `parent` (a span) or at the top level; None when absent."""
+        dep = self.depths()
+        lo, hi, want = (0, len(self.lines), 0) if parent is None else (parent[0] + 1, parent[1],
+                                                                     dep[parent[0]] + 1)
+        rx = re.compile(header_re)
+        for i in range(lo, hi):
+            c = _conf_code(self.lines[i])
+            if dep[i] == want and c.endswith("{") and rx.fullmatch(c[:-1].strip()):
+                for j in range(i + 1, len(self.lines)):
+                    if dep[j] == want and _conf_code(self.lines[j]).startswith("}"):
+                        return i, j
+                raise HelperError("mods-available/ldap: section %s is not closed" % c)
+        return None
+
+    def pairs(self, span, key):
+        dep = self.depths()
+        rx = re.compile(r"%s[ \t]*=" % re.escape(key))
+        return [i for i in range(span[0] + 1, span[1])
+                if dep[i] == dep[span[0]] + 1 and rx.match(_conf_code(self.lines[i]))]
+
+    def value(self, span, key):
+        idx = self.pairs(span, key)
+        if not idx:
+            return None
+        return _fr_unquote(_conf_code(self.lines[idx[0]]).split("=", 1)[1])
+
+    def values(self, span, key):
+        return [_fr_unquote(_conf_code(self.lines[i]).split("=", 1)[1]) for i in self.pairs(span, key)]
+
+    def _indent(self, span):
+        m = re.match(r"[ \t]*", self.lines[span[0]])
+        return m.group(0) + "\t"
+
+    def set(self, span, key, values):
+        """Replace every `key = ...` directly inside span by one line per value (at the first
+        one's place, else after the header); returns the new span."""
+        if isinstance(values, str):
+            values = [values]
+        idx = self.pairs(span, key)
+        indent = re.match(r"[ \t]*", self.lines[idx[0]]).group(0) if idx else self._indent(span)
+        at = idx[0] if idx else span[0] + 1
+        for i in reversed(idx):
+            del self.lines[i]
+        new = ["%s%s = %s" % (indent, key, v) for v in values]
+        self.lines[at:at] = new
+        return span[0], span[1] - len(idx) + len(new)
+
+    def drop(self, span, key):
+        return self.set(span, key, [])
+
+
+def render_ldap(text, d, system_ca_dir):
+    """The live mods-available/ldap text with the directory settings `d` (checked) applied."""
+    cl = ConfLines(text)
+
+    def main():
+        s = cl.section(r"ldap")
+        if s is None:
+            raise HelperError("mods-available/ldap has no ldap { } section")
+        return s
+
+    def user():
+        return cl.section(r"ldap[ \t]+ldap_user")
+
+    def sub(parent, name):
+        return cl.section(name, parent()) if parent() else None
+
+    if not d["enabled"]:
+        m = main()
+        if not any(DIR_OFF_MARK in ln for ln in cl.lines[m[0]:m[1]]):
+            ind = cl._indent(m)
+            cl.lines[m[0] + 1:m[0] + 1] = [
+                "%s#  %s. Directory lookups fail (EAP-TLS and" % (ind, DIR_OFF_MARK),
+                "%s#  directory accounts are rejected) until the directory is turned on in the portal" % ind,
+                "%s#  (Settings, Directory) or server, port, identity, password, base_dn and" % ind,
+                "%s#  tls { ca_file } below are this site's (RUNBOOK section 13.4)." % ind]
+        cl.set(main(), "server", _fr_quote(DIR_OFF_SERVER))
+        cl.set(main(), "password", "''")
+        p = sub(main, "pool")
+        if p:
+            cl.set(p, "start", "0")
+            cl.set(sub(main, "pool"), "min", "0")
+        if user():
+            cl.set(user(), "server", "${modules.ldap.server}")
+        return cl.text()
+
+    # on: drop the marker block of a directory that was off, start the pool again
+    m = main()
+    keep = []
+    for i, ln in enumerate(cl.lines):
+        if m[0] < i < m[1] and ln.lstrip().startswith("#") and (
+                DIR_OFF_MARK in ln or any(x in ln for x in DIR_OFF_LINES)
+                or "turned on in the portal" in ln or "(Settings, Directory) or server" in ln):
+            continue
+        keep.append(ln)
+    cl.lines = keep
+    p = sub(main, "pool")
+    if p:
+        if cl.value(p, "start") == "0":
+            p = cl.set(p, "start", "${thread[pool].start_servers}")
+        if cl.value(sub(main, "pool"), "min") == "0":
+            cl.set(sub(main, "pool"), "min", "${thread[pool].min_spare_servers}")
+    servers = [_fr_quote(dir_uri(d["transport"], s)) for s in d["servers"]]
+    cl.set(main(), "server", servers)
+    cl.set(main(), "port", str(DIR_TRANSPORTS[d["transport"]][1]))
+    cl.set(main(), "identity", _fr_quote(d["identity"]))
+    if "password" in d:
+        cl.set(main(), "password", _fr_quote(d["password"]))
+    elif not cl.value(main(), "password"):
+        raise HelperError("the directory has no bind password yet: give one")
+    cl.set(main(), "base_dn", _fr_quote(d["base_dn"]))
+    for parent in (main, user):
+        o = sub(parent, "options")
+        if o:
+            # the server's own time limit stays below the client's wait (rlm_ldap default 3 s)
+            cur = cl.value(o, "srv_timelimit")
+            limit = min(int(cur) if cur and cur.isdigit() else 3, d["res_timeout"] - 1)
+            cl.set(o, "net_timeout", str(d["net_timeout"]))
+            cl.set(sub(parent, "options"), "res_timeout", str(d["res_timeout"]))
+            cl.set(sub(parent, "options"), "srv_timelimit", str(max(1, limit)))
+    t = sub(main, "tls")
+    if t is None:
+        m = main()
+        ind = cl._indent(m)
+        cl.lines[m[1]:m[1]] = ["%stls {" % ind, "%s}" % ind]
+    cl.set(sub(main, "tls"), "start_tls", "yes" if d["transport"] == "starttls" else "no")
+    cl.set(sub(main, "tls"), "require_cert", "'demand'")
+    mode = d["ca"]["mode"]
+    if mode != "keep":
+        file_ = {"client_ca": DIR_CLIENT_CA, "upload": DIR_UPLOAD_CA}.get(mode)
+        if file_:
+            cl.drop(sub(main, "tls"), "ca_path")
+            cl.set(sub(main, "tls"), "ca_file", file_)
+        else:
+            cl.drop(sub(main, "tls"), "ca_file")
+            cl.set(sub(main, "tls"), "ca_path", _fr_quote(system_ca_dir))
+    if user():
+        # ldap_user: every server line of its own (a reference to a list names only its first
+        # entry), TLS by reference to the ldap module
+        cl.set(user(), "server", servers)
+        ut = sub(user, "tls")
+        if ut is None:
+            u = user()
+            ind = cl._indent(u)
+            cl.lines[u[1]:u[1]] = ["%stls {" % ind, "%s}" % ind]
+        cl.set(sub(user, "tls"), "start_tls", "${modules.ldap.tls.start_tls}")
+        cl.set(sub(user, "tls"), "require_cert", "${modules.ldap.tls.require_cert}")
+        for key in ("ca_file", "ca_path"):
+            if cl.value(sub(main, "tls"), key) is not None:
+                cl.set(sub(user, "tls"), key, "${modules.ldap.tls.%s}" % key)
+            else:
+                cl.drop(sub(user, "tls"), key)
+    return cl.text()
+
+
+def ldap_live(cfg):
+    """Facts about the live mods-available/ldap (never the password)."""
+    raw = read_root_file(os.path.join(cfg["raddb"], "mods-available", "ldap"))
+    if raw is None:
+        return {"configured": False}
+    cl = ConfLines(raw.decode("utf-8", "replace"))
+    m = cl.section(r"ldap")
+    if m is None:
+        return {"configured": False}
+    off = any(DIR_OFF_MARK in ln for ln in cl.lines[m[0]:m[1]])
+    t = cl.section("tls", m)
+    o = cl.section("options", m)
+    start_tls = bool(t and (cl.value(t, "start_tls") or "").lower() in ("yes", "true", "1"))
+    port = cl.value(m, "port")
+    servers = []
+    for v in cl.values(m, "server"):
+        for item in re.split(r"[ ,;]+", v.strip()):
+            if not item:
+                continue
+            mm = re.fullmatch(r"(?:(ldaps?)://)?(\[[0-9A-Fa-f:.]+\]|[^:/\[\]]+)(?::([0-9]{1,5}))?/?", item)
+            if not mm:
+                servers.append({"uri": item})
+                continue
+            scheme = mm.group(1) or "ldap"
+            sp = int(mm.group(3)) if mm.group(3) else (int(port) if port and port.isdigit() else
+                                                       (636 if scheme == "ldaps" else 389))
+            servers.append({"uri": item, "scheme": scheme, "host": mm.group(2).strip("[]"), "port": sp})
+    ca_file = cl.value(t, "ca_file") if t else None
+    ca_path = cl.value(t, "ca_path") if t else None
+
+    def num(k):
+        v = cl.value(o, k) if o else None
+        return int(v) if v and v.isdigit() else None
+
+    ca = {"file": ca_file, "path": ca_path, "mode": "other", "certs": None}
+    if ca_file == DIR_CLIENT_CA:
+        ca["mode"] = "client_ca"
+    elif ca_file == DIR_UPLOAD_CA:
+        ca["mode"] = "upload"
+    elif ca_path and not ca_file:
+        ca["mode"] = "system" if os.path.normpath(ca_path) == os.path.normpath(cfg["ldap_system_ca_dir"]) \
+            else "other"
+    if ca_file:
+        data = read_root_file(dir_path(cfg, ca_file))
+        if data is not None:
+            try:
+                ca["certs"] = [{k: i[k] for k in ("subject", "issuer", "not_after", "sha256", "ca", "expired")}
+                               for i in (_cert_info(cfg, b) for b in
+                                         PEM_CERT_RE.findall(data.decode("utf-8", "replace")
+                                                             .replace("\r\n", "\n"))[:20])]
+            except HelperError as e:
+                ca["certs"] = [{"error": str(e)}]
+    return {"configured": True, "enabled": not off, "servers": [] if off else servers,
+            "start_tls": start_tls, "port": int(port) if port and port.isdigit() else None,
+            "identity": cl.value(m, "identity") or "", "base_dn": cl.value(m, "base_dn") or "",
+            "password_set": bool(cl.value(m, "password")), "ca": ca,
+            "net_timeout": num("net_timeout"), "res_timeout": num("res_timeout"),
+            "require_cert": (cl.value(t, "require_cert") or "") if t else ""}
+
+
+def dir_path(cfg, p):
+    certdir = os.path.join(cfg["raddb"], "certs")
+    return p.replace("${certdir}", certdir).replace("${confdir}", cfg["raddb"]) \
+        .replace("${raddbdir}", cfg["raddb"])
+
+
+def check_directory(cfg, raw, cert_files=None):
+    """Parse and check the staged directory file. Returns (doc, {file name: bytes}) with the files
+    that differ from what is installed: ldap_conf (mods-available/ldap), ldap_ca (the uploaded CA)."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise HelperError("staged directory: not valid JSON")
+    d = check_directory_doc(doc)
+    want = {}
+    if d["enabled"] and d["ca"]["mode"] == "upload":
+        want["ldap_ca"] = _check_ca_bundle(cfg, d["ca"]["pem"], "directory CA")
+    live = read_root_file(cert_target(cfg, "ldap_conf")[0])
+    if live is None:
+        raise HelperError("mods-available/ldap not found")
+    want["ldap_conf"] = render_ldap(live.decode("utf-8", "surrogateescape"), d, cfg["ldap_system_ca_dir"])
+    out = {}
+    for k, v in want.items():
+        data = v.encode("utf-8", "surrogateescape")
+        if read_root_file(cert_target(cfg, k)[0]) != data:
+            out[k] = data
+    return d, out
+
+
+def ldap_tool(cfg):
+    for key in ("ldapwhoami_bundled", "ldapwhoami"):
+        p = cfg[key]
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def ldap_bind_test(cfg, d, conf_text=None, cert_files=None):
+    """Log in to each server with the candidate settings `d` (checked, enabled), as FreeRADIUS
+    will. The password, when `d` has none, and the CA in "keep" mode come from conf_text (the
+    candidate mods-available/ldap) or the live file. cert_files: candidate certificate files of
+    the same apply (the client CA). Returns [{server, ok, badcred, message}]."""
+    tool = ldap_tool(cfg)
+    if tool is None:
+        raise HelperError("ldapwhoami is not installed (apt install ldap-utils): the directory login cannot be"
+                          " tested, so nothing was changed")
+    if conf_text is None:
+        live = read_root_file(cert_target(cfg, "ldap_conf")[0])
+        conf_text = live.decode("utf-8", "surrogateescape") if live is not None else ""
+    cl = ConfLines(conf_text)
+    m = cl.section(r"ldap")
+    pw = d.get("password")
+    if pw is None:
+        pw = cl.value(m, "password") if m else None
+        if not pw:
+            raise HelperError("the directory has no bind password yet: give one")
+    cert_files = cert_files or {}
+    tmp = tempfile.mkdtemp(prefix="ldap-test-", dir=cfg["work_dir"])
+    try:
+        # (not LDAPNOINIT: it would make libldap ignore the LDAPTLS_* variables too; HOME keeps
+        # an .ldaprc out)
+        env = dict(SAFE_ENV, LDAPTLS_REQCERT="demand", HOME=tmp)
+        mode = d["ca"]["mode"]
+        if mode == "upload":
+            ca = os.path.join(tmp, "ca.pem")
+            atomic_write(ca, d["ca"]["pem"].replace("\r\n", "\n").encode(), 0, 0, 0o600)
+            env["LDAPTLS_CACERT"] = ca
+        elif mode == "client_ca":
+            if cert_files.get("eap_ca") is not None:
+                ca = os.path.join(tmp, "ca.pem")
+                atomic_write(ca, cert_files["eap_ca"], 0, 0, 0o600)
+            else:
+                ca = dir_path(cfg, DIR_CLIENT_CA)
+            env["LDAPTLS_CACERT"] = ca
+        elif mode == "system":
+            env["LDAPTLS_CACERTDIR"] = cfg["ldap_system_ca_dir"]
+        else:   # keep: what the file names
+            t = cl.section("tls", m) if m else None
+            f = cl.value(t, "ca_file") if t else None
+            p = cl.value(t, "ca_path") if t else None
+            if f:
+                env["LDAPTLS_CACERT"] = dir_path(cfg, f)
+            elif p:
+                env["LDAPTLS_CACERTDIR"] = dir_path(cfg, p)
+        if env.get("LDAPTLS_CACERT") and not os.path.isfile(env["LDAPTLS_CACERT"]):
+            raise HelperError("the directory CA file %s does not exist" % env["LDAPTLS_CACERT"])
+        pf = os.path.join(tmp, "pw")
+        atomic_write(pf, pw.encode("utf-8"), 0, 0, 0o600)
+        results = []
+        deadline = time.monotonic() + DIR_TEST_BUDGET
+        for s in d["servers"]:
+            uri = dir_uri(d["transport"], s)
+            left = int(deadline - time.monotonic())
+            if left < 3:
+                results.append({"server": uri, "ok": False, "badcred": False,
+                                "message": "not tested (the other servers took the time)"})
+                continue
+            argv = [tool, "-x", "-H", uri, "-D", d["identity"], "-y", pf, "-o", "nettimeout=%d" % d["net_timeout"]]
+            if d["transport"] == "starttls":
+                argv.insert(1, "-ZZ")
+            rc, out = run(argv, min(d["net_timeout"] + 15, left), input_data=b"", env=env)
+            msg = " ".join(out.split())[:300]
+            if rc != 0 and "Can't contact" in msg and deadline - time.monotonic() > 5:
+                # libldap hides the TLS reason; its debug output names it
+                _, dbg = run([argv[0], "-d", "1"] + argv[1:], int(min(d["net_timeout"] + 15,
+                                                                   deadline - time.monotonic())),
+                             input_data=b"", env=env)
+                tls = [ln.strip() for ln in dbg.splitlines() if ln.lstrip().startswith("TLS:")]
+                if tls:
+                    msg = (msg + " (" + "; ".join(tls[-2:]) + ")")[:400]
+            results.append({"server": uri, "ok": rc == 0, "badcred": "Invalid credentials" in msg,
+                            "message": "bind OK" if rc == 0 else (msg or "exit %d" % rc)})
+        return results
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ldap_verdict(results):
+    """(ok, message) for an apply: every server must accept the account; one that cannot be
+    reached is a warning while another one logs in."""
+    bad = [r for r in results if r["badcred"]]
+    good = [r for r in results if r["ok"]]
+    if bad:
+        return False, "the directory refused the bind account or password (%s: %s)" % (bad[0]["server"],
+                                                                                    bad[0]["message"])
+    if not good:
+        return False, "no directory server accepted the login (%s: %s)" % (results[0]["server"],
+                                                                          results[0]["message"])
+    down = [r for r in results if not r["ok"]]
+    return True, "directory login OK on %d of %d servers%s" % (
+        len(good), len(results), ("; %s: %s" % (down[0]["server"], down[0]["message"])) if down else "")
+
+
+def staged_directory(cfg, cert_files):
+    """(raw, changed files, bind results or None) of the staged directory file; the login test
+    runs when the directory is on and this apply changes its file, its CA or the client CA."""
+    raw = read_staged_directory(cfg)
+    if raw is None:
+        return None, {}, None
+    d, files = check_directory(cfg, raw, cert_files)
+    results = None
+    if d["enabled"] and (files or "eap_ca" in cert_files):
+        conf = files.get("ldap_conf")
+        if conf is None:
+            conf = read_root_file(cert_target(cfg, "ldap_conf")[0]) or b""
+        results = ldap_bind_test(cfg, d, conf.decode("utf-8", "surrogateescape"), cert_files)
+    return raw, files, results
+
+
+def read_staged_directory(cfg):
+    dfd = _staging_dirfd(cfg)
+    try:
+        return _read_staged_file(cfg, dfd, STAGED_DIRECTORY, optional=True)
+    finally:
+        os.close(dfd)
+
+
+def act_ldap_status(cfg, req):
+    r = {"ok": True, "message": "ok", "tool": ldap_tool(cfg) is not None}
+    r.update(ldap_live(cfg))
+    return r
+
+
+def act_ldap_test(cfg, req):
+    ensure_work_dirs(cfg)
+    d = check_directory_doc(req.get("directory"), "directory")
+    if not d["enabled"]:
+        raise HelperError("directory: nothing to test while it is off")
+    if d["ca"]["mode"] == "upload":
+        _check_ca_bundle(cfg, d["ca"]["pem"], "directory CA")
+    results = ldap_bind_test(cfg, d)
+    ok, msg = ldap_verdict(results)
+    log(syslog.LOG_INFO, "ldap_test: %s" % msg)
+    return {"ok": ok, "message": msg, "results": results}
+
+
 # --------------------------------------------------------------------------- actions
 
 def act_status(cfg, req):
@@ -1672,6 +2231,8 @@ def act_validate(cfg, req):
         policy, clients = read_staged(cfg)
         certs_raw = read_staged_certs(cfg)
         cert_files = check_certificates(cfg, certs_raw) if certs_raw is not None else {}
+        dir_raw, dir_files, dir_results = staged_directory(cfg, cert_files)
+        cert_files.update(dir_files)
         duo = read_staged_duo(cfg)
         if duo is not None:
             if not _duo_ready(cfg):
@@ -1682,10 +2243,18 @@ def act_validate(cfg, req):
     resp = {"ok": ok, "message": ("configuration valid (%d clients)" % n) if ok
             else "radiusd -XC reported errors", "output": out,
             "policy_sha256": sha256(policy), "clients_sha256": sha256(clients)}
+    if dir_raw is not None:
+        resp["directory_sha256"] = sha256(dir_raw)
+        if dir_results is not None:
+            good, why = ldap_verdict(dir_results)
+            resp["directory_results"] = dir_results
+            resp["ok"] = ok and good
+            resp["message"] += "; " + why
     if duo is not None:
         resp["duo_sha256"] = sha256(duo)
     if certs_raw is not None:
         resp["certificates_sha256"] = sha256(certs_raw)
+    if certs_raw is not None or dir_raw is not None:
         resp["certificates_changed"] = sorted(cert_files)
     return resp
 
@@ -1821,10 +2390,12 @@ def _deploy(cfg, bdir, vroot, policy, clients, reason, extra, duo=None, cert_fil
                                                  " BUT NOT HEALTHY: " + "; ".join(x for x in (why2, why3) if x)))
     if started:
         cert_info = {"certificates_sha256": extra.pop("_certs_sha", None)} if "_certs_sha" in extra else {}
+        why_l = extra.pop("directory_message", "")
         return dict(extra, ok=True, rolled_back=False, backup_id=bid, output=out,
                     policy_sha256=sha256(policy), clients_sha256=sha256(clients), **duo_info, **cert_info,
-                    message="%s; %s%s%s" % (reason, why, ("; " + why_d) if why_d else "",
-                                            ("; " + why_p) if why_p else ""))
+                    message="%s; %s%s%s%s" % (reason, why, ("; " + why_d) if why_d else "",
+                                              ("; " + why_p) if why_p else "", ("; " + why_l) if why_l else ""))
+    extra.pop("directory_message", None)
     log(syslog.LOG_ERR, "%s: restart failed (%s); restoring backup %s" % (reason, why, bid))
     restore_fr()
     restore_duo()
@@ -1843,6 +2414,7 @@ def _record(cfg, action, resp):
              "clients_sha256": resp.get("clients_sha256"),
              "duo_sha256": resp.get("duo_sha256"),
              "certificates_sha256": resp.get("certificates_sha256"),
+             "directory_sha256": resp.get("directory_sha256"),
              "rolled_back": bool(resp.get("rolled_back")), "message": resp.get("message", "")}
     if resp.get("restored"):
         entry["restored"] = resp["restored"]
@@ -1861,6 +2433,20 @@ def act_apply(cfg, req):
         if certs_raw is not None:
             cert_files = check_certificates(cfg, certs_raw)
             extra["_certs_sha"] = sha256(certs_raw)
+        dir_raw, dir_files, dir_results = staged_directory(cfg, cert_files)
+        if dir_raw is not None:
+            extra["directory_sha256"] = sha256(dir_raw)
+        if dir_results is not None:
+            good, why = ldap_verdict(dir_results)
+            extra["directory_results"] = dir_results
+            if not good:
+                resp = dict(extra, ok=False, rolled_back=False, output="",
+                            message="%s; nothing changed (FreeRADIUS would not start with it)" % why)
+                resp.pop("_certs_sha", None)
+                _record(cfg, "apply", resp)
+                return resp
+            extra["directory_message"] = why
+        cert_files.update(dir_files)
         resp = _deploy(cfg, bdir, vroot, policy, clients, "apply", extra, duo=read_staged_duo(cfg),
                        cert_files=cert_files)
         resp.pop("_certs_sha", None)
@@ -2802,7 +3388,8 @@ HANDLERS = {"cert_status": act_cert_status, "status": act_status, "validate": ac
             "integration_catalog": act_integration_catalog, "integration_preflight": act_integration_preflight,
             "integration_fetch": act_integration_fetch, "integration_install": act_integration_install,
             "integration_log": act_integration_log, "integration_remove": act_integration_remove,
-            "integration_test": act_integration_test, "integration_push_test": act_integration_push_test}
+            "integration_test": act_integration_test, "integration_push_test": act_integration_push_test,
+            "ldap_status": act_ldap_status, "ldap_test": act_ldap_test}
 
 
 # --------------------------------------------------------------------------- request I/O

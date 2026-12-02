@@ -190,6 +190,17 @@ class FakeHelper:
         self.push = {"result": "allow", "status_msg": "Success. Logging you in...",
                      "pushed": True}                                     # integration_push_test
         self.cert_status = {}           # what cert_status adds to its answer (SPEC section 30)
+        # the installed directory connection (ldap_status) and the login test answer (SPEC 33)
+        self.ldap_status = {"tool": True, "configured": True, "enabled": True,
+                            "servers": [{"uri": "ldaps://dc01.example.net", "scheme": "ldaps",
+                                         "host": "dc01.example.net", "port": 636}],
+                            "start_tls": False, "port": 636,
+                            "identity": "CN=RADIUS LDAP Bind,OU=Service Accounts,DC=example,DC=net",
+                            "base_dn": "dc=example,dc=net", "password_set": True,
+                            "ca": {"mode": "client_ca", "file": "${certdir}/site/ca.pem", "path": None,
+                                   "certs": None},
+                            "net_timeout": 1, "res_timeout": 10, "require_cert": "demand"}
+        self.ldap_test = None           # None: every server logs in
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.bind(path)
         self._sock.listen(8)
@@ -223,7 +234,7 @@ class FakeHelper:
         mode) in self.staged, since the app removes them once the helper answered."""
         import hashlib
         out, self.staged = {}, {}
-        for n in ("policy", "clients", "provider-duo", "certificates"):
+        for n in ("policy", "clients", "provider-duo", "certificates", "directory"):
             try:
                 with open(os.path.join(self.staging, n), "rb") as fh:
                     data = fh.read()
@@ -310,6 +321,17 @@ class FakeHelper:
             return dict({"eap_server": None, "client_ca": None, "eap_ocsp": None, "portal_server": None,
                          "portal_configured": False, "portal_server_name": None}, ok=True, action=a, message="ok",
                         **self.cert_status)
+        if a == "ldap_status":
+            return dict(self.ldap_status, ok=True, action=a, message="ok")
+        if a == "ldap_test":
+            if self.ldap_test is not None:
+                return dict(self.ldap_test, action=a)
+            servers = (req.get("directory") or {}).get("servers") or []
+            scheme = "ldap" if (req.get("directory") or {}).get("transport") == "starttls" else "ldaps"
+            res = [{"server": "%s://%s:%d" % (scheme, s["host"], s["port"]), "ok": True, "badcred": False,
+                    "message": "bind OK"} for s in servers]
+            return {"ok": True, "action": a, "message": "directory login OK on %d of %d servers" % (len(res), len(res)),
+                    "results": res}
         return {"ok": False, "action": a or "", "message": "unknown action"}
 
     def close(self):
@@ -329,7 +351,8 @@ def superconn():
 RESET_TABLES = ("ui.session", "ui.password_history", "ui.login_attempt", "ui.apply_log", "ui.audit_log",
                 "ui.radius_client", "ui.access_rule", "ui.admin_user", "radcheck", "radusergroup", "radreply",
                 "mab_device", "ui.dot1x_user", "radpostauth", "radacct", "mab_pending", "ui.alert", "ui.coa_request",
-                "ui.sso_group_role", "ui.saml_request", "ui.saml_replay", "ui.vendor_profile")
+                "ui.sso_group_role", "ui.saml_request", "ui.saml_replay", "ui.vendor_profile",
+                "ui.vendor_profile_builtin", "ui.profile_catalog")
 
 
 @pytest.fixture
@@ -353,12 +376,13 @@ def clean_db(superconn):
         cur.execute("DELETE FROM ui.mfa_exempt")
         cur.execute("DELETE FROM ui.mfa_provider")
         cur.execute("DELETE FROM ui.tls_cert")
+        cur.execute("DELETE FROM ui.directory")
         cur.execute("INSERT INTO ui.setting (key, value) VALUES ('admin_subnet','192.0.2.0/24'),"
                     " ('admin_priv15','false'), ('custom_policy',''),"
                     " ('banner_text','This system is for authorized use only. Testing banner text.'),"
-                    # the licence question is answered, so admins are not sent to the prompt
-                    # (SPEC section 31; tests/test_licence.py clears it)
-                    " ('licence_case','free')")
+                    # the license question is answered, so admins are not sent to the prompt
+                    # (SPEC section 31; tests/test_license.py clears it)
+                    " ('license_case','free')")
     yield superconn
 
 

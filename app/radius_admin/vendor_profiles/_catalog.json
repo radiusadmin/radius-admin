@@ -1,0 +1,18 @@
+{
+ "format": 1,
+ "profiles": {
+  "cisco-c1300": {
+   "revision": 1,
+   "sha256": "3cf705da959b4b954192188ab014ae5f5377b2596f93daab2bb5f22894a4acc2"
+  },
+  "cisco-iosxe": {
+   "revision": 1,
+   "sha256": "4652954fde41bd4567a2f3d87486feae4e7b441d8441b615069c7e03d144b0b3"
+  },
+  "generic-rfc": {
+   "revision": 1,
+   "sha256": "0d5b5e17898e4584c3f7bdb644b605bb2a031d82befe3c50e89d30030c18bd87"
+  }
+ },
+ "serial": 1
+}

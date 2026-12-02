@@ -176,6 +176,15 @@ def test_sso_off_means_no_endpoints(app, browser, superconn):
     assert "Sign in with single sign-on" not in browser.text(browser.get("/login"))
 
 
+def test_sso_login_asks_to_select_account(app, idp):
+    """Sign-in shows the identity provider's account picker; step-up keeps the signed-in account."""
+    b = Browser(app)
+    loc = start(b)
+    assert parse_qs(urlparse(loc).query).get("prompt") == ["select_account"]
+    resp, req = answer(idp, loc)
+    assert post_acs(b, resp).status_code == 200
+
+
 # ------------------------------------------------------------------ step-up and account
 def test_sso_stepup_uses_force_authn(app, idp, superconn):
     b = Browser(app)
@@ -184,6 +193,7 @@ def test_sso_stepup_uses_force_authn(app, idp, superconn):
     r = b.get("/stepup?next=/settings/sso")
     assert r.status_code == 302 and "/saml/login?stepup=1" in r.headers["Location"]
     loc = start(b, stepup=True, nxt="/settings/sso")
+    assert "prompt" not in parse_qs(urlparse(loc).query)
     resp, req = answer(idp, loc, groups=("g-adm",))
     assert req.message.force_authn == "true"
     r = post_acs(b, resp)

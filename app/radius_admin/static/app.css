@@ -154,27 +154,27 @@ body.app {
 .setup-strip { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;
   border-left: 4px solid var(--amber); }
 .setup-strip p { margin: 0 0 .3rem; }
-.licence-strip { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;
+.license-strip { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;
   border-left: 4px solid var(--steel-300); }
-.licence-strip p { margin: 0; }
-.licence-banner { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;
+.license-strip p { margin: 0; }
+.license-banner { display: flex; gap: 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap;
   margin: 0; padding: .6rem 1.5rem; background: var(--amber-bg); color: var(--ink); border-bottom: 1px solid var(--amber); }
-.licence-banner p { margin: 0; }
-.licence-help { margin: .4rem 0 0; padding-left: 1.1rem; }
-.licence-help li { margin: .15rem 0; padding-left: .2rem; }
-.licence-file { display: flex; flex-direction: column; gap: .35rem; margin-top: .6rem; padding-top: .8rem;
+.license-banner p { margin: 0; }
+.license-help { margin: .4rem 0 0; padding-left: 1.1rem; }
+.license-help li { margin: .15rem 0; padding-left: .2rem; }
+.license-file { display: flex; flex-direction: column; gap: .35rem; margin-top: .6rem; padding-top: .8rem;
   border-top: 1px solid var(--line); }
-.licence-file[hidden] { display: none; }
-.licence-file p { margin: 0 0 .2rem; }
-.licence-file label { font-weight: 600; font-size: .9rem; margin-top: .4rem; }
-.licence-paste { margin-top: .3rem; }
-.licence-paste summary { cursor: pointer; font-size: .9rem; color: var(--focus); }
-.licence-paste textarea { width: 100%; margin-top: .4rem; }
-.licence-trial { margin-top: .9rem; padding: .7rem .9rem; border: 1px dashed var(--line); border-radius: var(--radius-s); }
-.licence-trial[hidden] { display: none; }
-.licence-trial p { margin: 0 0 .5rem; }
-.licence-remove { margin-top: .8rem; }
-.licence-contact { margin: 1rem 0 0; }
+.license-file[hidden] { display: none; }
+.license-file p { margin: 0 0 .2rem; }
+.license-file label { font-weight: 600; font-size: .9rem; margin-top: .4rem; }
+.license-paste { margin-top: .3rem; }
+.license-paste summary { cursor: pointer; font-size: .9rem; color: var(--focus); }
+.license-paste textarea { width: 100%; margin-top: .4rem; }
+.license-trial { margin-top: .9rem; padding: .7rem .9rem; border: 1px dashed var(--line); border-radius: var(--radius-s); }
+.license-trial[hidden] { display: none; }
+.license-trial p { margin: 0 0 .5rem; }
+.license-remove { margin-top: .8rem; }
+.license-contact { margin: 1rem 0 0; }
 .app-foot { margin-top: 2.5rem; padding-top: .8rem; border-top: 1px solid var(--line); font-size: .8rem; color: var(--ink-soft); }
 .app-foot p { margin: 0; }
 .setup-strip progress { width: min(320px, 100%); accent-color: var(--teal); }
@@ -739,6 +739,9 @@ table.rules-table td { overflow-wrap: anywhere; }
 .live-status > .spinner { color: var(--teal); }
 .live-status.live-stopped > .spinner, .live-quiet > .spinner { display: none; }
 .update-check .live-status { margin: 0; }
+/* A live status whose only visible sign is the busy button: read by screen readers while it
+   runs, shown (with its timeout text) once it stops waiting */
+.live-silent:not(.live-stopped) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .live-offline { color: var(--amber); }
 .update-progress { display: flex; flex-direction: column; gap: .5rem; margin-top: 1rem; }
 .update-progress .live-status { margin: 0; }
@@ -843,3 +846,53 @@ td.coa-state { display: table-cell; white-space: normal; }
 details.disclose { margin: .75rem 0; }
 details.disclose > summary { cursor: pointer; font-weight: 600; }
 details.disclose > form { margin-top: .5rem; }
+
+/* -------------------------------------------------------------- help book (custom policy) */
+.help-book {
+  border: 1px solid var(--line); border-radius: var(--radius-m); padding: 0;
+  width: min(60rem, calc(100vw - 2rem)); height: min(44rem, calc(100vh - 2rem));
+  background: var(--surface); color: var(--ink); box-shadow: 0 18px 48px rgba(10, 16, 22, .28);
+}
+.help-book[open] { display: flex; flex-direction: column; animation: ra-dialog-in .14s ease-out; }
+.help-book::backdrop { background: rgba(10, 16, 22, .45); }
+.help-book-head, .help-book-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: .75rem 1.25rem; border-bottom: 1px solid var(--line); }
+.help-book-foot { border-bottom: 0; border-top: 1px solid var(--line); }
+.help-book-head h2 { font-size: 1.05rem; margin: 0; }
+.help-book-head form { margin: 0; }
+.help-book-body { display: grid; grid-template-columns: 13.5rem 1fr; flex: 1; min-height: 0; }
+.help-book-toc { border-right: 1px solid var(--line); overflow-y: auto; padding: .75rem .5rem; }
+.help-book-toc ol { list-style: none; margin: 0; padding: 0; counter-reset: ch; }
+.help-book-toc li { counter-increment: ch; }
+.help-book-toc button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--ink);
+  font: inherit; font-size: .9rem; padding: .4rem .6rem; border-radius: var(--radius-s); cursor: pointer; }
+.help-book-toc button::before { content: counter(ch) ". "; color: var(--ink-soft); }
+.help-book-toc button:hover { background: var(--paper); }
+.help-book-toc button[aria-current] { background: var(--teal-bg); color: var(--teal); font-weight: 600; }
+.help-book-toc button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.help-book-pages { overflow-y: auto; padding: 1rem 1.5rem 1.5rem; }
+.help-page { max-width: 72ch; }
+.help-page h3 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.help-page h3:focus { outline: none; }
+.help-page h4 { font-size: .95rem; margin: 1.25rem 0 .35rem; }
+.help-page p, .help-page li, .help-page dd { line-height: 1.5; }
+.help-page pre.help-code { margin: .5rem 0; padding: .6rem .9rem; tab-size: 4; overflow-x: auto; font-size: .82rem; }
+.help-page .help-actions { margin: 0 0 .25rem; }
+.help-page .help-note { color: var(--ink-soft); border-left: 3px solid var(--line); padding-left: .75rem; }
+.help-table { width: 100%; font-size: .88rem; }
+.help-table td.mono { white-space: nowrap; }
+.help-dl dt { font-weight: 600; margin-top: .75rem; }
+.help-dl dd { margin: .2rem 0 0; color: var(--ink-soft); }
+@media (max-width: 700px) {
+  .help-book-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .help-book-toc { border-right: 0; border-bottom: 1px solid var(--line); max-height: 9rem; }
+  .help-table td.mono { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) { .help-book[open] { animation: none; } }
+/* Device profiles: signed profiles catalog (SPEC section 32) */
+.catalog-panel h2 { margin-top: 0; }
+.catalog-panel .actions { margin-top: .5rem; }
+details.catalog-diff { margin-top: .35rem; }
+details.catalog-diff summary { cursor: pointer; font-size: .85rem; color: var(--ink-soft); }
+details.catalog-diff table { margin-top: .35rem; }
+details.catalog-diff td.mono { overflow-wrap: anywhere; }

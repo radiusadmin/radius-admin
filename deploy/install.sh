@@ -63,9 +63,9 @@
 #   --skip-preflight        do not abort on preflight failures (not recommended)
 #   -y, --yes               do not ask for confirmation
 #
-# Licence: source available under the Business Source License 1.1 (LICENSE, LICENSING.md).
+# License: source available under the Business Source License 1.1 (LICENSE, LICENSING.md).
 # Free for personal use and organizations with fewer than 50 people; larger organizations get
-# a 60-day trial, then need a commercial licence. Nothing is locked either way.
+# a 60-day trial, then need a commercial license. Nothing is locked either way.
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -698,23 +698,60 @@ def keep_ldap_settings():
         if lm and sm and lm.group(0) != sm.group(0):
             text = text[:sm.start()] + lm.group(0) + text[sm.end():]
             print("  [INFO] kept the live %s in %s" % (key, rel))
-    # (the ldap_user section's "server = ${modules.ldap.server}" is a reference, not a server)
-    srx = r"^[ \t]*server[ \t]*=(?![ \t]*\$\{).*$"
-    live_servers = re.findall(srx, ltext, re.M)
-    staged_servers = list(re.finditer(srx, text, re.M))
-    if live_servers and staged_servers and live_servers != [m.group(0) for m in staged_servers]:
-        first = staged_servers[0]
-        out, pos = [], 0
-        for m in staged_servers:
-            out.append(text[pos:m.start()])
-            if m is first:
-                out.append("\n".join(live_servers))
-            pos = m.end() + (1 if m is not first and text[m.end():m.end() + 1] == "\n" else 0)
-        out.append(text[pos:])
-        text = "".join(out)
-        print("  [INFO] kept the live server line(s) in %s" % rel)
+    # The server lines of each section: the ldap module's, and ldap_user's, which the template
+    # writes as a reference ("server = ${modules.ldap.server}") but the portal (SPEC section 33)
+    # writes out one by one (a reference to a list names only its first entry).
+    for name, srx in (("ldap", r"^[ \t]*server[ \t]*=(?![ \t]*\$\{).*$"),
+                      ("ldap_user", r"^[ \t]*server[ \t]*=.*$")):
+        live_servers = re.findall(srx, ldap_section(ltext, name), re.M)
+        staged_servers = re.findall(srx, ldap_section(text, name), re.M)
+        if live_servers and staged_servers and live_servers != staged_servers:
+            text = in_ldap_section(text, name, lambda blk: replace_lines(blk, srx, live_servers))
+            print("  [INFO] kept the live server line(s) of %s in %s" % (name, rel))
+    # the timeouts of each section's options { } (the portal sets them, SPEC section 33)
+    for name in ("ldap", "ldap_user"):
+        lopt = OPTIONS_BLOCK.search(ldap_section(ltext, name))
+        if not lopt:
+            continue
+        def keep_options(blk, lopt=lopt):
+            def one(m):
+                body = m.group(0)
+                for key in ("net_timeout", "res_timeout", "srv_timelimit"):
+                    krx = r"^[ \t]*%s[ \t]*=.*$" % key
+                    lm, sm = re.search(krx, lopt.group(0), re.M), re.search(krx, body, re.M)
+                    if lm and sm and lm.group(0) != sm.group(0):
+                        body = body[:sm.start()] + lm.group(0) + body[sm.end():]
+                return body
+            return OPTIONS_BLOCK.sub(one, blk, count=1)
+        new = in_ldap_section(text, name, keep_options)
+        if new != text:
+            text = new
+            print("  [INFO] kept the live LDAP timeouts of %s in %s" % (name, rel))
     text = keep_ldap_tls(text, ltext, rel)
     open(s_path, "w").write(text)
+
+LDAP_SECTIONS = {"ldap": re.compile(r"^ldap[ \t]*\{[^\n]*\n.*?^\}", re.M | re.S),
+                 "ldap_user": re.compile(r"^ldap[ \t]+ldap_user[ \t]*\{[^\n]*\n.*?^\}", re.M | re.S)}
+OPTIONS_BLOCK = re.compile(r"^[ \t]*options[ \t]*\{[^\n]*\n.*?^[ \t]*\}", re.M | re.S)
+def ldap_section(text, name):
+    m = LDAP_SECTIONS[name].search(text)
+    return m.group(0) if m else ""
+def in_ldap_section(text, name, fn):
+    m = LDAP_SECTIONS[name].search(text)
+    return text if not m else text[:m.start()] + fn(m.group(0)) + text[m.end():]
+def replace_lines(blk, rx, new_lines):
+    """blk with every line matching rx removed and new_lines at the first one's place."""
+    ms = list(re.finditer(rx, blk, re.M))
+    out, pos = [], 0
+    for i, m in enumerate(ms):
+        out.append(blk[pos:m.start()])
+        if i == 0:
+            out.append("\n".join(new_lines))
+            pos = m.end()
+        else:
+            pos = m.end() + (1 if blk[m.end():m.end() + 1] == "\n" else 0)
+    out.append(blk[pos:])
+    return "".join(out)
 
 # How this server trusts the directory is a site setting as well: the CA file or directory,
 # a client certificate, STARTTLS. A template path that does not exist here (the package
@@ -908,8 +945,15 @@ import re, subprocess, sys, os, tempfile
 f, raddb, tool = sys.argv[1:4]
 t = open(f).read()
 def val(key):
-    m = re.search(r"^[ \t]*%s[ \t]*=[ \t]*(?:'([^']*)'|\"([^\"]*)\"|(\S+))" % key, t, re.M)
-    return None if not m else next(g for g in m.groups() if g is not None)
+    # FreeRADIUS strings: \' inside '...' is a quote (the portal writes passwords that way)
+    m = re.search(r"^[ \t]*%s[ \t]*=[ \t]*(?:'((?:\\'|[^'])*)'|\"((?:\\\"|[^\"])*)\"|(\S+))" % key, t, re.M)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        return m.group(1).replace("\\'", "'")
+    if m.group(2) is not None:
+        return m.group(2).replace('\\"', '"')
+    return m.group(3)
 def path(p):
     return p.replace("${certdir}", os.path.join(raddb, "certs")).replace("${confdir}", raddb)
 server, ident, pw = val("server"), val("identity"), val("password")
@@ -917,6 +961,8 @@ ca, cadir = val("ca_file"), val("ca_path")
 if not (server and ident and pw is not None):
     print("SKIP could not read server/identity/password"); sys.exit(0)
 uri = server if "://" in server else "ldaps://" + server
+# StartTLS (tls { start_tls = yes }, SPEC section 33): the login must not go out unencrypted
+stls = ["-ZZ"] if (val("start_tls") or "").lower() in ("yes", "true", "1") else []
 env = dict(os.environ, LDAPTLS_REQCERT="demand")
 if ca:
     ca = path(ca)
@@ -927,12 +973,12 @@ elif cadir:
     env["LDAPTLS_CACERTDIR"] = path(cadir)
 fd, pf = tempfile.mkstemp(); os.write(fd, pw.encode()); os.close(fd)
 try:
-    r = subprocess.run([tool, "-x", "-H", uri, "-D", ident, "-y", pf], capture_output=True, text=True,
+    r = subprocess.run([tool] + stls + ["-x", "-H", uri, "-D", ident, "-y", pf], capture_output=True, text=True,
                        timeout=20, env=env)
     msg = (r.stdout + r.stderr).strip().replace("\n", " ")[:300]
     if r.returncode != 0 and "Can't contact" in msg:
         # libldap hides the TLS reason; its debug output names it (e.g. "ee key too small")
-        d = subprocess.run([tool, "-d", "1", "-x", "-H", uri, "-D", ident, "-y", pf], capture_output=True,
+        d = subprocess.run([tool, "-d", "1"] + stls + ["-x", "-H", uri, "-D", ident, "-y", pf], capture_output=True,
                            text=True, timeout=20, env=env)
         tls = [ln.strip() for ln in (d.stdout + d.stderr).splitlines() if ln.lstrip().startswith("TLS:")]
         if tls:
@@ -1701,5 +1747,5 @@ hdr "Done"
 if (( WARNINGS > 0 )); then say "  $WARNINGS warning(s) above -- review them."; fi
 say "  radius-admin is source available under the Business Source License 1.1 ($OPT/docs/LICENSING.md)."
 say "  Free for personal use and organizations with fewer than 50 people; record your case under"
-say "  Settings -> Licence. Nothing is locked either way."
+say "  Settings -> License. Nothing is locked either way."
 exit 0

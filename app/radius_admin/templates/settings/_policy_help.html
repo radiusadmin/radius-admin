@@ -1,0 +1,236 @@
+{#- Help book of the custom policy page: one chapter shown at a time (app.js, data-book).
+    Without JavaScript the dialog never opens; the page itself keeps working. -#}
+<dialog id="policy-help" class="help-book" aria-labelledby="policy-help-title" data-book>
+  <div class="help-book-head">
+    <h2 id="policy-help-title">Custom policy help</h2>
+    <form method="dialog"><button type="submit" class="btn btn-quiet btn-small" aria-label="Close help">Close</button></form>
+  </div>
+  <div class="help-book-body">
+    <nav class="help-book-toc" aria-label="Help chapters">
+      <ol>
+        <li><button type="button" data-book-goto="0">What it is for</button></li>
+        <li><button type="button" data-book-goto="1">When it runs</button></li>
+        <li><button type="button" data-book-goto="2">What you can read</button></li>
+        <li><button type="button" data-book-goto="3">Unlang in five minutes</button></li>
+        <li><button type="button" data-book-goto="4">Recipes</button></li>
+        <li><button type="button" data-book-goto="5">What is refused</button></li>
+        <li><button type="button" data-book-goto="6">Save, validate, apply</button></li>
+        <li><button type="button" data-book-goto="7">Troubleshooting</button></li>
+      </ol>
+    </nav>
+    <div class="help-book-pages">
+
+<section class="help-page" data-book-page aria-labelledby="ph-0">
+<h3 id="ph-0">What it is for</h3>
+<p>The custom policy is a short piece of FreeRADIUS <em>unlang</em> that runs on every request the
+portal has already decided to accept. Use it for the few things the portal has no page for:</p>
+<ul>
+  <li>adding reply attributes, such as <span class="mono">Session-Timeout</span>, <span class="mono">Idle-Timeout</span> or a <span class="mono">Reply-Message</span>;</li>
+  <li>changing a reply for one switch, one SSID or one kind of login;</li>
+  <li>refusing a combination the access rules cannot express, such as a certificate login on a guest SSID.</li>
+</ul>
+<p>Reach for a page first when one exists. It is easier to review and is checked for you:</p>
+<ul>
+  <li>VLANs by directory group: <em>Access rules</em>;</li>
+  <li>attributes a kind of switch needs: <em>Device profiles</em>;</li>
+  <li>who may log in to switches and with what privilege: <em>Device admins</em> and <em>Settings</em>.</li>
+</ul>
+<p class="help-note">Leave the box empty when you do not need it. An empty policy does nothing.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-1" hidden>
+<h3 id="ph-1">When it runs</h3>
+<p>FreeRADIUS runs <span class="mono">radius_admin_postauth</span> at the start of post-auth. That
+policy assigns the VLAN (MAB and 802.1X) or the admin privilege (device logins) and refuses what
+the access rules do not allow. Your policy is its last step, inside
+<span class="mono">radius_admin_custom</span>.</p>
+<ol>
+  <li>The password, certificate or MAC check passes.</li>
+  <li>The portal's policy builds the reply: VLAN attributes from the device profile, or the admin privilege.</li>
+  <li><strong>Your custom policy runs.</strong> The reply is already filled in and you may add to it, change it or reject.</li>
+  <li>The result is written to the auth log and sent to the switch.</li>
+</ol>
+<p>It does <strong>not</strong> run for requests that were already refused (a wrong password, no
+matching access rule, a source outside the admin subnet). It cannot turn a reject into an accept.</p>
+<p>For PEAP and TTLS it runs once, in the outer request, so the reply reaches the switch.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-2" hidden>
+<h3 id="ph-2">What you can read</h3>
+<p>Read attributes from these lists. Write only to <span class="mono">reply</span> (and
+<span class="mono">request:Module-Failure-Message</span> when you reject).</p>
+<div class="table-wrap"><table class="help-table">
+<thead><tr><th scope="col">Attribute</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td class="mono">&amp;control:Tmp-String-1</td><td>How the login was checked:
+  <span class="mono">mab</span>, <span class="mono">eap-tls</span>, <span class="mono">peap</span>,
+  <span class="mono">peap-ldap</span>, <span class="mono">ttls-pap</span>, <span class="mono">ttls-ldap</span>
+  (802.1X users), <span class="mono">pap-admin</span>, <span class="mono">admin-ldap</span>, with
+  <span class="mono">+mfa</span> after a second factor (device admins). Read only.</td></tr>
+<tr><td class="mono">&amp;control:Tmp-String-0</td><td>The VLAN the portal chose (MAB and 802.1X). Read only.</td></tr>
+<tr><td class="mono">&amp;User-Name</td><td>The name the device or user sent (a MAC address for MAB).</td></tr>
+<tr><td class="mono">&amp;NAS-IP-Address</td><td>The switch or controller that asked.</td></tr>
+<tr><td class="mono">&amp;NAS-Port-Id</td><td>The port, e.g. <span class="mono">GigabitEthernet1/0/12</span> (when the switch sends it).</td></tr>
+<tr><td class="mono">&amp;Called-Station-Id</td><td>Wireless: <span class="mono">AA-BB-CC-00-00-01:SSID</span>. Wired: usually the switch port's MAC address.</td></tr>
+<tr><td class="mono">&amp;Calling-Station-Id</td><td>The MAC address of the device.</td></tr>
+<tr><td class="mono">&amp;NAS-Port-Type</td><td><span class="mono">Ethernet</span>, <span class="mono">Wireless-802.11</span>, <span class="mono">Virtual</span> (SSH/console).</td></tr>
+<tr><td class="mono">&amp;TLS-Client-Cert-Subject-Alt-Name-Dns</td><td>EAP-TLS: the DNS name in the computer's certificate.</td></tr>
+<tr><td class="mono">&amp;reply:…</td><td>What will be sent, e.g. <span class="mono">&amp;reply:Tunnel-Private-Group-Id</span> (the VLAN, for profiles that use it).</td></tr>
+</tbody></table></div>
+<p class="help-note">The other <span class="mono">Tmp-String-…</span> and <span class="mono">Tmp-Integer-…</span>
+attributes are working storage of the portal's policy. Do not change any <span class="mono">Tmp-…</span>
+attribute in <span class="mono">control</span> or <span class="mono">session-state</span>.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-3" hidden>
+<h3 id="ph-3">Unlang in five minutes</h3>
+<p>The policy is a list of statements. A statement is a condition, an
+<span class="mono">update</span> block or a keyword such as <span class="mono">reject</span>.</p>
+<pre class="code help-code">
+# A comment runs to the end of the line.
+if (&amp;NAS-IP-Address == 192.0.2.20) {
+	update reply {
+		&amp;Session-Timeout := 3600
+	}
+}
+elsif (&amp;User-Name =~ /^svc-/) {
+	update reply {
+		&amp;Reply-Message := "Hello %{User-Name}"
+	}
+}
+else {
+	noop
+}</pre>
+<div class="table-wrap"><table class="help-table">
+<thead><tr><th scope="col">Write</th><th scope="col">To</th></tr></thead>
+<tbody>
+<tr><td class="mono">if (&amp;Attr)</td><td>test that an attribute is present</td></tr>
+<tr><td class="mono">== != &lt; &gt; &lt;= &gt;=</td><td>compare (numbers, addresses, strings)</td></tr>
+<tr><td class="mono">=~ /regex/i&nbsp;&nbsp;!~</td><td>match a regular expression (<span class="mono">i</span>: ignore case); <span class="mono">%{1}</span> is the first group</td></tr>
+<tr><td class="mono">&amp;&amp; || !</td><td>and, or, not; use brackets to group</td></tr>
+<tr><td class="mono">&amp;Attr := value</td><td>set, replacing any existing value</td></tr>
+<tr><td class="mono">&amp;Attr += value</td><td>add another value (e.g. a second <span class="mono">Cisco-AVPair</span>)</td></tr>
+<tr><td class="mono">&amp;Attr !* ANY</td><td>remove the attribute</td></tr>
+<tr><td class="mono">"text %{Attr}"</td><td>a string with an attribute's value inside</td></tr>
+<tr><td class="mono">reject</td><td>refuse the request and stop</td></tr>
+</tbody></table></div>
+<p>Indent with tabs or spaces, as you like. Every <span class="mono">{</span> needs its
+<span class="mono">}</span>. The editor inserts a tab with the Tab key; press Esc and then Tab to move on.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-4" hidden>
+<h3 id="ph-4">Recipes</h3>
+<p>Copy a recipe into the editor, then change the addresses, names and values to yours.
+<em>Insert</em> puts it at the cursor.</p>
+
+<h4>Reauthenticate MAB devices every 8 hours</h4>
+<pre class="code help-code" id="ph-r1">
+if (&amp;control:Tmp-String-1 == "mab") {
+	update reply {
+		&amp;Session-Timeout := 28800
+		&amp;Termination-Action := RADIUS-Request
+	}
+}
+</pre>
+<p class="help-actions"><button type="button" class="btn btn-small" data-insert-snippet="ph-r1">Insert</button></p>
+
+<h4>A different VLAN on one switch</h4>
+<p>For profiles that send the VLAN as <span class="mono">Tunnel-Private-Group-Id</span>.</p>
+<pre class="code help-code" id="ph-r2">
+if (&amp;NAS-IP-Address == 192.0.2.20 &amp;&amp; &amp;reply:Tunnel-Private-Group-Id == "510") {
+	update reply {
+		&amp;Tunnel-Private-Group-Id := "520"
+	}
+}
+</pre>
+<p class="help-actions"><button type="button" class="btn btn-small" data-insert-snippet="ph-r2">Insert</button></p>
+
+<h4>No certificate logins on the guest SSID</h4>
+<pre class="code help-code" id="ph-r3">
+if (&amp;control:Tmp-String-1 == "eap-tls" &amp;&amp; &amp;Called-Station-Id =~ /:Guest$/i) {
+	update request {
+		&amp;Module-Failure-Message := "custom policy: certificate logins are not used on the guest SSID"
+	}
+	reject
+}
+</pre>
+<p class="help-actions"><button type="button" class="btn btn-small" data-insert-snippet="ph-r3">Insert</button></p>
+
+<h4>A banner for device admins</h4>
+<pre class="code help-code" id="ph-r4">
+if (&amp;control:Tmp-String-1 =~ /^(pap-admin|admin-ldap)/) {
+	update reply {
+		&amp;Reply-Message := "Authorized use only. Sessions are logged."
+	}
+}
+</pre>
+<p class="help-actions"><button type="button" class="btn btn-small" data-insert-snippet="ph-r4">Insert</button></p>
+
+<h4>Idle timeout for wireless users</h4>
+<pre class="code help-code" id="ph-r5">
+if (&amp;NAS-Port-Type == Wireless-802.11) {
+	update reply {
+		&amp;Idle-Timeout := 900
+	}
+}
+</pre>
+<p class="help-actions"><button type="button" class="btn btn-small" data-insert-snippet="ph-r5">Insert</button></p>
+<p class="help-note">An attribute must be one FreeRADIUS knows by name (its dictionaries); the
+switch must also understand it. Try a change on one switch before all of them.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-5" hidden>
+<h3 id="ph-5">What is refused</h3>
+<p>The policy runs inside FreeRADIUS with its rights, so Save refuses anything that could read
+files, run programs or reach other configuration:</p>
+<ul>
+  <li><span class="mono">$INCLUDE</span>, <span class="mono">$-INCLUDE</span>, <span class="mono">$TEMPLATE</span>, <span class="mono">$ENV</span> and <span class="mono">${…}</span> references;</li>
+  <li><span class="mono">%{exec:…}</span>, <span class="mono">%{config:…}</span>, <span class="mono">Exec-Program</span> and backticks;</li>
+  <li>the <span class="mono">perl</span> and <span class="mono">python</span> modules (the words themselves, even in a comment);</li>
+  <li>numbered attributes such as <span class="mono">Attr-26</span> or <span class="mono">Vendor-9-Attr-1</span>: use the attribute's name;</li>
+  <li>control characters, more than 64 KiB, and braces that do not balance. A lone brace inside a string counts too.</li>
+</ul>
+<p><strong>Database lookups.</strong> <span class="mono">%{sql:…}</span> is allowed but best avoided. Never put
+request values such as <span class="mono">%{User-Name}</span> into SQL text: a crafted name could change
+the query. The portal's own policy passes request data to the database only hex-encoded.</p>
+<p>Changes are audited (who, when, a fingerprint of the old and new text) and need you to confirm
+your identity. Anyone who can edit this page can change how every login is answered, so keep
+admin accounts few.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-6" hidden>
+<h3 id="ph-6">Save, validate, apply</h3>
+<ol>
+  <li><strong>Save custom policy</strong> checks the rules on the previous page and stores the text. FreeRADIUS is not changed yet; the banner shows a change is pending.</li>
+  <li><strong>Preview generated file</strong> shows the whole policy file with your text in place.</li>
+  <li>On <em>Apply changes</em>, <strong>Validate</strong> asks FreeRADIUS to load the new configuration without starting it. Syntax errors and unknown attributes show up here, with the line.</li>
+  <li><strong>Apply and restart</strong> installs it and restarts FreeRADIUS. If it does not come back, the previous configuration is restored automatically.</li>
+  <li><strong>Roll back</strong> on the same page returns to an earlier applied configuration.</li>
+</ol>
+<p class="help-note">An apply usually takes 5 to 20 seconds. Switches resend requests that go unanswered meanwhile.</p>
+</section>
+
+<section class="help-page" data-book-page aria-labelledby="ph-7" hidden>
+<h3 id="ph-7">Troubleshooting</h3>
+<dl class="help-dl">
+  <dt>Save says "must not use …"</dt>
+  <dd>The text contains a refused construct (see <em>What is refused</em>); a word in a comment counts too.</dd>
+  <dt>"unbalanced braces or an unterminated string"</dt>
+  <dd>Count the <span class="mono">{</span> and <span class="mono">}</span>; check that every <span class="mono">"</span> is closed on the same line.</dd>
+  <dt>Validate fails</dt>
+  <dd>The output names the line in <span class="mono">policy.d/radius-admin</span>. Open <em>Preview generated file</em> to find it. Common causes: a misspelled attribute, a value of the wrong type (a word where a number is expected), a missing <span class="mono">&amp;</span> or bracket.</dd>
+  <dt>Logins are refused after Apply</dt>
+  <dd>The <em>Auth log</em> shows the reason; a <span class="mono">reject</span> of yours shows your <span class="mono">Module-Failure-Message</span>. Roll back on <em>Apply changes</em>, or empty the box and apply.</dd>
+  <dt>The switch ignores an attribute</dt>
+  <dd>Check that the switch supports it and that your condition matches: test with one switch's address first.</dd>
+</dl>
+</section>
+
+    </div>
+  </div>
+  <div class="help-book-foot">
+    <button type="button" class="btn btn-quiet btn-small" data-book-prev>Previous</button>
+    <span class="muted small" data-book-status aria-live="polite"></span>
+    <button type="button" class="btn btn-small" data-book-next>Next</button>
+  </div>
+</dialog>

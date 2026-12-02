@@ -410,6 +410,8 @@ Actions:
 - `integration_remove`, `integration_test`, `integration_push_test`: section 29.1 and 29.3.
 - `cert_status`, and the staged `certificates` file in `validate`/`apply`/`rollback`: certificates
   managed in the portal, section 30.
+- `ldap_status`, `ldap_test` `{"directory": {...}}`, and the staged `directory` file in
+  `validate`/`apply`/`rollback`: the directory connection managed in the portal, section 33.
 Staging path is fixed in helper.conf, never taken from the request. Helper safety
 checks: files ≤ 1 MiB, UTF-8, no NUL; clients file must consist only of `client <name> {`
 blocks containing whitelisted keys (ipaddr, ipv4addr, ipv6addr, secret, shortname,
@@ -716,7 +718,8 @@ CSV columns (header row required, exact names, any order tolerated by name):
   turn off while enabled RadSec clients exist. Audited `radsec.settings`; client events carry
   `transport`. CSV import stays UDP-only.
 - **Portal SAML SSO** (`sso.py`, `views/sso.py`, pysaml2 + xmlsec1 distribution packages). SP only,
-  no SAML private key: unsigned AuthnRequest (HTTP-Redirect, `ForceAuthn` for step-up), response by
+  no SAML private key: unsigned AuthnRequest (HTTP-Redirect; sign-in adds `prompt=select_account` to the redirect URL so
+  Entra ID shows its account picker, step-up uses `ForceAuthn` instead), response by
   HTTP-POST to `/saml/acs` (the only CSRF-exempt endpoint) with a signed assertion or response;
   SHA-1 refused before parsing; audience, destination, time window (±120 s) and InResponseTo
   checked by pysaml2; the request id is stored in `ui.saml_request` with the SHA-256 of a nonce held
@@ -798,7 +801,7 @@ CSV columns (header row required, exact names, any order tolerated by name):
   notice, sessions and time zone), Notifications (alert settings), Maintenance (updates, setup
   checklist). Those pages highlight the button and show an "All settings" link back. The
   "Live now" / "Needs Apply" badges are gone: pages whose changes need Apply (clients, client
-  import, RadSec listener, custom policy) show one note under the title (`m.apply_note()`).
+  import, RadSec listener, custom policy, remote MFA server form) show one note under the title (`m.apply_note()`).
 - **Console session limits in Settings** (admin + step-up): step-up window 1–60 min, idle timeout
   5–480 min, session length 1–24 h, stored in `ui.setting` (`stepup_minutes`,
   `session_idle_minutes`, `session_absolute_hours`); the config file values are the defaults.
@@ -1191,6 +1194,7 @@ meta refresh stays only inside `<noscript>`, so every page still works without J
   | Session action (CoA), its own page | `/sessions/coa/<id>/status` (signed in) | `ui.coa_request.done_at` set (rows of the sessions page: section 24) |
   | Switch monitoring, Refresh now | `/switch-monitoring/refresh/status` (operator) | every switch has `ui.switch_status.polled_at` ≥ `refresh_requested_at`, or 3 min passed |
   | Alerts, Send test alert | `/alerts/test/status` (admin) | a `test` alert opened at or after `test_requested_at`, or 2 min passed |
+  | Device profiles, Check for profile updates | `/profiles/catalog/status` (admin) | `ui.profile_catalog.checked_at` ≥ `requested_at`, or 5 min passed (the panel then says the check did not finish; forgotten after 1 h) |
 
   "Results appear within a minute" and "This page refreshes by itself" are gone from these
   pages (Refresh now from the clients page keeps its message).
@@ -2048,7 +2052,7 @@ The installer does not change portal-managed files: `freeradius` carries over th
 certificate paths and OCSP (section 14) and never writes `certs/site`; `site` keeps an existing
 portal certificate except with `tls: existing`, which installs the files the answers name.
 
-## 31. Change (2026-11-20): licence notice, Licence page and signed licence files
+## 31. Change (2026-11-20): license notice, License page and signed license files
 
 radius-admin is source available under the Business Source License 1.1 (LICENSE, LICENSING.md).
 Enforcement is legal, not technical: nothing in this section may lock or limit a feature, make
@@ -2058,56 +2062,242 @@ anything read-only, slow anything down, affect RADIUS, or contact a server.
   Business Source License 1.1. Free for personal use and organizations with fewer than 50 people."
   with a link to the licensing section of the project site. The installer prints the same at the
   end and in `--help`, and installs `LICENSE` and `LICENSING.md` into `/opt/radius-admin/docs/`.
-- **Required first setup step.** The first required setup-checklist step (`licence`, not
-  skippable) is answering the licence question. While `licence_case` is unset, every GET of a page
-  by a fully signed-in admin (MFA done, no forced password change) redirects to `/settings/licence`,
-  except the `licence.`, `auth.`, `account.` and `sso.` pages and static files. POSTs, operators,
+- **Required first setup step.** The first required setup-checklist step (`license`, not
+  skippable) is answering the license question. While `license_case` is unset, every GET of a page
+  by a fully signed-in admin (MFA done, no forced password change) redirects to `/settings/license`,
+  except the `license.`, `auth.`, `account.` and `sso.` pages and static files. POSTs, operators,
   viewers and RADIUS are never affected; an upgraded installation sees the prompt once. If the check
   itself fails, nobody is redirected.
-- **Licence page** (Settings → Licence, `/settings/licence`, admin + step-up; `licence` blueprint).
+- **License page** (Settings → License, `/settings/license`, admin + step-up; `license` blueprint;
+  `/settings/licence`, the earlier address, answers 301 to it).
   One drop-down with two choices, the same at setup and later: free use (`free`: personal, or an
   organization with fewer than 50 people) or commercial (an organization with 50 or more people).
-  Commercial reveals the licence file fields (upload or paste) and, while no licence file is
+  Commercial reveals the license file fields (upload or paste) and, while no license file is
   installed and no trial is running, a "Start the 60-day trial" button (`op=trial`). Saving
   Commercial needs a valid file, either the one given or the one already installed, unless a trial
   is running (it then continues); the stored case is the file's type, `commercial` or
-  `exception` (written exceptions are issued as licence files), or `trial`. There is no
-  grace-period choice and no headcount field: the 90-day grace period is in the licence and the
-  commercial agreement, the tier is in the licence file. The first day of the trial is recorded
-  the first time it is chosen (`licence_trial_started`) and never changes: switching away and back
+  `exception` (written exceptions are issued as license files), or `trial`. There is no
+  grace-period choice and no headcount field: the 90-day grace period is in the license and the
+  commercial agreement, the tier is in the license file. The first day of the trial is recorded
+  the first time it is chosen (`license_trial_started`) and never changes: switching away and back
   continues the same trial, and an ended trial cannot be started again.
 - **Changing the answer.** Moving from one recorded case to free use or the trial first shows a
-  confirmation page with the licence definitions (free use, headcount incl. contractors and
+  confirmation page with the license definitions (free use, headcount incl. contractors and
   affiliates, highest in the previous 12 months, the trial) and a required acknowledgement tick;
-  installing a valid licence file needs no extra confirmation. Choosing the case already recorded
+  installing a valid license file needs no extra confirmation. Choosing the case already recorded
   is not audited again. The page lists the last 20 answers (time, admin, from, to) from the audit
-  log. The licence file can be removed.
-- **Storage.** Rows in `ui.setting` (no migration): `licence_case`, `licence_trial_started`,
-  `licence_file` (the file's text), `licence_declared_by`, `licence_declared_at` (ISO date),
-  `licence_notice_snoozed` (`<notice key>|<ISO date>`).
-- **Licence file** (JSON, at most 16 KiB): `{"format": 1, "key_id", "payload", "signature"}`.
+  log. The license file can be removed.
+- **Storage.** Rows in `ui.setting` (no migration): `license_case`, `license_trial_started`,
+  `license_file` (the file's text), `license_declared_by`, `license_declared_at` (ISO date),
+  `license_notice_snoozed` (`<notice key>|<ISO date>`). Earlier releases spelled these
+  `licence_…`: while a `license_…` row does not exist, its `licence_…` row is read (an upgrade keeps
+  the answer and the trial's first day); writes go to the `license_…` rows only, and the old rows
+  are left for a rollback.
+- **License file** (JSON, at most 16 KiB): `{"format": 1, "key_id", "payload", "signature"}`.
   `signature` is base64 of the DER ECDSA P-384 / SHA-384 signature of `canonical(payload)` =
   `json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)` in ASCII.
   `key_id` = first 16 hex digits of SHA-256 of the public key's SubjectPublicKeyInfo DER; the app
-  accepts the P-384 keys in `app/radius_admin/licence_keys/*.pem` (several allowed, for rotation;
-  other key types are ignored). Payload: `product` = `radius-admin`, `licence_id`
+  accepts the P-384 keys in `app/radius_admin/license_keys/*.pem` (several allowed, for rotation;
+  other key types are ignored). Payload: `product` = `radius-admin`, `license_id`
   (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, issued as `RA-<year>-<nnnn>`), `type` (`commercial` |
   `exception`), `licensee` (1–200), `tier` (≤ 64), `scope` (≤ 300), `notes` (≤ 1000), `issued`,
-  `starts`, `expires` (ISO dates; `expires` may be null for an exception). The signature is checked
+  `starts`, `expires` (ISO dates; `expires` may be null for an exception). `licence_id` is the key
+  earlier releases read: a file with only `licence_id` is accepted, the tool writes both, and a
+  file whose two keys differ is refused. The signature is checked
   before any payload field is used. Verification is offline; there is no revocation list.
-- **Status and reminders** (`licence.status`, dates in UTC), admins only. Dashboard line with
-  "Hide for 30 days" (`POST /licence/notice/hide`, hides that reminder only): the trial from day 45
-  to day 60; a commercial licence or exception without a valid file; a licence file from 30 days
+- **Status and reminders** (`license.status`, dates in UTC), admins only. Dashboard line with
+  "Hide for 30 days" (`POST /license/notice/hide`, hides that reminder only): the trial from day 45
+  to day 60; a commercial license or exception without a valid file; a license file from 30 days
   before its expiry until 30 days after. After the trial ends: a banner on every admin page, "Trial
-  ended on … Upload a licence on the Licence page", which cannot be hidden and stays until the
-  answer changes or a licence is installed. The Licence page always shows the full status.
+  ended on … Upload a license on the License page", which cannot be hidden and stays until the
+  answer changes or a license is installed. The License page always shows the full status.
   Operators and viewers see the footer only.
-- **Audit.** `licence.declare` (`case`, `from`, `period_started`, `acknowledged`), `licence.file_upload` (success:
-  `licence_id`, `type`, `licensee`, `expires`, `replaced`; failure: `error`), `licence.file_remove`,
-  `licence.notice_hide` (`notice`).
-- **Issuing** (`tools/licence/licence-tool.py`, maintainer's machine only): `keygen`, `issue`,
+- **Audit.** `license.declare` (`case`, `from`, `period_started`, `acknowledged`), `license.file_upload` (success:
+  `license_id`, `type`, `licensee`, `expires`, `replaced`; failure: `error`), `license.file_remove`,
+  `license.notice_hide` (`notice`). Earlier releases wrote `licence.*`; the page's history also
+  lists `licence.declare` rows.
+- **Issuing** (`tools/license/license-tool.py`, maintainer's machine only): `keygen`, `issue`,
   `verify`, `list`, and `serve`, a page on 127.0.0.1 (default port 8766) to issue, download, renew
-  and mark licences revoked. The page needs the one-time token printed at start (then an HttpOnly,
+  and mark licenses revoked. The page needs the one-time token printed at start (then an HttpOnly,
   SameSite=Strict cookie), a form token on every POST and a same-host Origin; CSP `default-src
-  'none'`. Its home (`/root/.config/radius-admin/licence-signing`, `LICENCE_HOME`) holds the
+  'none'`. Its home (`/root/.config/radius-admin/license-signing`, `LICENSE_HOME`; else
+  `LICENCE_HOME`, or `…/licence-signing` while only that folder exists) holds the
   private key (0600), `register.json` and `issued/<id>.json`, never the repository.
+
+## 32. Change (2026-12-01): built-in device profiles from a signed catalog
+
+Built-in vendor profiles (section 26) can be corrected or added between releases: the project
+publishes a signed profiles catalog, and an admin accepts it on the server. This step adds the
+catalog format, the maintainer tool, verification in the app, storage, the download, the
+publishing workflow and the review on the Device profiles page. Nothing is ever used without an admin accepting it.
+
+- **Revisions.** `app/radius_admin/vendor_profiles/_catalog.json` (its name never matches a
+  profile id) records `{"format": 1, "serial": N, "profiles": {id: {"revision", "sha256",
+  "withdrawn"?, "min_radius_admin"?}}}` for the shipped files; `sha256` is over the validated
+  document (`vendors.canonical`: sorted keys, no spaces), so reformatting a file is not a change.
+  Edited only with `tools/profiles/catalog.py`: `update` (a changed or new file raises its
+  revision, from 1), `withdraw ID`, `min-version ID X.Y.Z`; every change raises `serial`; `check`
+  fails when the index and the files differ or a file was removed (CI runs it). A profile file is
+  never removed; it is withdrawn.
+- **Catalog** (`vendor-profiles-catalog.json`, built by `catalog.py build OUT [--issued T]`):
+  `{"format": 1, "serial": N, "issued": "YYYY-MM-DDTHH:MM:SSZ", "profiles": [{"id", "revision",
+  "withdrawn", "min_radius_admin"?, "doc"}]}`, `doc` in profile format 1 exactly as `validate()`
+  returns it. Signed like releases and the integrations catalog: ECDSA P-384 over the file,
+  SHA-384, DER (`openssl dgst -sha384 -sign`, `catalog.py sign` / `verify`), with the update key.
+- **Verification** (`radius_admin.profile_catalog`, in the app: the result is only data, and
+  FreeRADIUS sees a profile only through Apply). Public key: app config `update_pubkey` (default
+  `/usr/local/share/radius-admin/update-signing.pem`, installed by the installer; must be P-384).
+  Order: size (≤ 512 KiB, signature ≤ 1 KiB), signature over the bytes as received, JSON, exactly
+  the four top-level fields, valid serial (≥ 1) and issue time, ≤ 200 entries, each entry's fields
+  (no unknown ones), id, revision (≥ 1), withdrawn (bool), `min_radius_admin` (X.Y.Z), no id twice;
+  every `doc` through `vendors.validate()` and naming the entry's id. One invalid entry refuses the
+  whole catalog.
+- **Storage** (`sql/105-profile-catalog.sql`, additive). `ui.profile_catalog` (one row): the newest
+  verified catalog received (`serial`, `body` as received, `signature`, `source` download|import,
+  `fetched_at`), the last download result (`checked_at`, `check_ok`, `check_error`) and what an
+  admin accepted (`accepted_serial`, `accepted_at`, `accepted_by`). A catalog is kept only when
+  its serial is higher than the kept one, the accepted one and the shipped index's; the same serial
+  with other bytes is refused. `ui.vendor_profile_builtin (id PK, revision, withdrawn, doc,
+  catalog_serial, accepted_at, accepted_by)`: the accepted profiles. The app role has SELECT,
+  INSERT, UPDATE (and DELETE on the profiles).
+- **Review and accept** (`pending`, `changes`, `accept`). The kept catalog is verified again before
+  it is shown or accepted. Each entry is `new`, `changed` (with a field-by-field diff),
+  `withdrawn`, `unchanged` (revision not higher than the one in use), `skipped` (its
+  `min_radius_admin` is newer than the installed build) or `conflict` (a custom profile has the id;
+  not imported), with the number of clients using it. Accepting names the serial that was reviewed
+  (a newer one in the meantime is refused), stores the new, changed and withdrawn entries and
+  records the serial; a concurrent accept is refused.
+- **Precedence** (`vendors.catalog(conn)`, used everywhere profiles are looked up). Per built-in
+  id, the accepted copy is used when its revision is higher than the shipped one, else the shipped
+  file: a release that ships a newer revision replaces an older accepted copy. Ids only the catalog
+  has are built-in profiles too (`Catalog.builtin`; `vendors.is_builtin(pid, cat)`): custom
+  profiles cannot take them, and they are not labelled "(custom)". Withdrawn profiles
+  (`Catalog.withdrawn`) stay usable by the clients that name them, but are no longer offered
+  (`vendors.choices(cat, keep=…)`); the profile list still shows them. A stored row that no longer
+  validates is ignored, and a missing table (an upgrade whose sql phase has not run) counts as
+  empty.
+- **Publishing** (`.github/workflows/profiles-catalog.yml`, started by hand on `main` only;
+  environment `release`). `tools/profiles/make-catalog.sh OUTDIR` (UPDATE_SIGNING_KEY; the key must
+  be P-384 and match `deploy/keys/update-signing.pem`, as for releases) runs `catalog.py check`,
+  builds, signs and verifies `vendor-profiles-catalog.json` + `.sig` and prints the serial. The
+  workflow uploads both (`--clobber`) to the GitHub release tagged `profiles-catalog` (created when
+  missing, never marked latest; the update check ignores it, its tag is not a version), after
+  refusing a serial lower than the published one and skipping an equal one.
+- **Download** (`updater.check_profiles`, run by `radius-admin-update-check.service` after the
+  release check, in the same sandbox; a failure of one does not stop the other). URL
+  `https://github.com/<update_repo>/releases/download/profiles-catalog/vendor-profiles-catalog.json`
+  and `.sig` (https only, ≤ 512 KiB / 1 KiB). Due once a day (as `notify`) while update checks are
+  `notify` or `auto`; while they are `off` only when an admin asked: `ui.profile_catalog.requested_at`
+  newer than `checked_at` (`profile_catalog.request_check`; the page then starts the unit with the
+  existing helper action `update_check`, no protocol change). The result goes through `receive`
+  (download), `checked_at`/`check_ok`/`check_error` record it, and audit `profile.catalog_check`
+  (actor "update check") records a received catalog (serial, issued, requested) or a failure.
+- **Pages** (`views/profiles.py`, admins only; viewers and operators see nothing of the catalog).
+  The profile list starts with a *Profile updates* panel: a catalog to review ("Catalog N updates
+  K built-in profiles", link to the review), "changes no profile", or up to date (catalog in use =
+  the higher of the accepted and the shipped serial); the last check and its error; **Check for profile updates** (`POST
+  /profiles/catalog/check`: `request_check`, then helper `update_check`; audit
+  `profile.catalog_request`; busy spinner, then while the request is unanswered a busy button and
+  a live status asking `/profiles/catalog/status`, section 23, that reloads the page once the
+  download recorded its result; its text is for screen readers only (`live-silent`), so the
+  spinner in the button is the only visible sign, until it times out and shows why) and **Import catalog file**. Withdrawn profiles carry a *Withdrawn*
+  tag. `/profiles/catalog` lists every entry with its kind, the revision change, the number of
+  clients using it and, for changed and withdrawn ones, the field-by-field diff (Now / After), and
+  an Accept form with the reviewed serial. `POST /profiles/catalog/accept` needs a current step-up
+  (inline step-up fields otherwise, 401); audit `profile.catalog_accept` (serial, each applied
+  profile's kind and revision; failures too); the message says to Apply when a changed or
+  withdrawn profile is in use. `/profiles/catalog/import` (step-up) takes the catalog and its `.sig`
+  as two files (≤ 512 KiB / 1 KiB) for servers without access to GitHub: `receive` (import), audit
+  `profile.catalog_import` (serial, issued, kept; failures too), then the review.
+
+## 33. Change (2026-12-01): directory (LDAP) connection managed in the portal
+
+Page **Directory** (`/directory/`, Settings → RADIUS and switches; every role can open it, only
+admins see the form; changes need admin + step-up, audited `directory.save|test|forget`, never with
+the password: the flag is `bind_login_key_updated`). It shows the installed connection (helper
+`ldap_status`) and a form with:
+
+- **Use a directory** (on/off). Off: the helper writes the "directory not configured" state of
+  install.sh's `ldap_directory_off` (marker comment, `server = 'ldaps://directory.invalid'`,
+  `password = ''`, main pool `start = 0`, `min = 0`, ldap_user's `server` back to the reference).
+  The stored settings stay for when it is turned on again. On again: marker removed, pool `start`/
+  `min` back to `${thread[pool].start_servers}`/`${thread[pool].min_spare_servers}` (only when 0).
+- **Connection**: `ldaps` (default port 636) or `starttls` (389, `tls { start_tls = yes }`).
+  **No unencrypted LDAP in either mode**: the bind password, and the passwords of directory
+  accounts (EAP-TTLS, PEAP, device admins), would cross the network in clear. An installed
+  plain-LDAP configuration is shown flagged and the form preselects StartTLS.
+- **Servers**: one per line, `host`, `host:port`, `[IPv6]:port` (an `ldap(s)://` prefix is
+  dropped), 1–8, no duplicates, in the order rlm_ldap tries them. Written as one `server =
+  '<scheme>://host:port'` line each, in the `ldap` section **and** in `ldap ldap_user` (a
+  `${modules.ldap.server}` reference to a list names only its first entry); `port` = the
+  transport's default.
+- **Bind account** (DN or user@domain), **search base** (a DN): 1–512 characters, no quotes,
+  backslashes, `$`, backquote, braces or control characters (FreeRADIUS would expand or end the
+  string there; a DN that needs a backslash escape is refused). A bind account with neither `=` nor
+  `@` must be an account name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) and is completed to
+  `name@<domain>`, the domain being the search base's `DC=` parts in order (`OU=Corp,DC=example,
+  DC=net` → `example.net`); without `DC=` parts it is refused. The completed value is what is
+  stored and staged; the save message (and the connection test) says what it became.
+  `DOMAIN\user` is not possible (backslash). The form's hints list the accepted forms of every
+  field.
+- **Bind password**: write-only (`secret_field`), 1–256 characters, no backslash or control
+  characters (FreeRADIUS's single-quoted strings turn `\'` into a quote but treat other
+  backslashes differently with and without `correct_escapes`); written `'...'` with `'` as `\'`.
+  Empty keeps the stored one; never stored: the staged file has no `password` and the helper keeps
+  the installed line. Required when turning the directory on and neither exists.
+- **Directory server certificate**: `keep` (leave `ca_file`/`ca_path` as installed; default for a
+  directory not yet managed here), `client_ca` (`ca_file = ${certdir}/site/ca.pem`, the
+  Certificates page's client CA), `system` (`ca_path = '<ldap_system_ca_dir>'`, default
+  `/etc/ssl/certs`), `upload` (PEM CA certificates only, none expired; installed as
+  `certs/site/ldap-ca.pem`, `ca_file = ${certdir}/site/ldap-ca.pem`). `require_cert = 'demand'`
+  always; ldap_user's `tls { }` takes `start_tls`, `require_cert` and the CA line by reference.
+- **Advanced**: connect timeout `net_timeout` 1–30 s (default 1), search timeout `res_timeout`
+  2–120 s (default 10), in both sections' `options { }`; `srv_timelimit` = min(current, search − 1),
+  at least 1.
+
+**Test connection** (same form, nothing saved): helper `ldap_test` with the form's settings and
+the typed password, else the stored one, else (no `password` key) the installed one. The result
+lists each server: login OK, account or password refused, or the error (with libldap's `TLS:`
+debug lines on "Can't contact").
+
+**Storage** `ui.directory` (`sql/104-directory.sql`, one row `id = 1`): enabled, transport,
+servers (jsonb `[{host, port}]`), identity, `password_enc` (AES-256-GCM with the data key, AAD
+`radius-admin:directory:password`; NULL = keep the installed one), base_dn, ca_mode, ca_pem,
+net_timeout, res_timeout. No row: the installed file stays as it is and the form shows its
+values; saving makes the portal manage it. **Stop managing it here** deletes the row.
+
+**Apply.** `render_provider_files` adds the staged file `directory` (0600) while the row exists:
+JSON `{"format": 1, "enabled": false}` or `{"format": 1, "enabled": true, "transport",
+"servers": [{"host", "port"}], "identity", "password"?, "base_dn", "ca": {"mode"} | {"mode":
+"upload", "pem"}, "net_timeout", "res_timeout"}`. It is a provider file (pending state, sealed
+applied copies and history). The Apply page diffs a summary that never shows the password ("bind
+password: set in the portal" / "kept as installed"; "(only the bind password changed)" when that
+is the only difference). An apply that changes it uses `helper_duo_timeout`; a rollback that
+restores files from before the portal managed the directory drops the applied copy.
+
+**Helper.** `validate`/`apply` read the optional staged `directory` (`check_directory_doc`: keys
+and types exact, the same rules as above) and rewrite only those lines of the live
+`mods-available/ldap` (line-based, sections `ldap` and `ldap ldap_user`; the rest of the file is
+untouched; the same settings again give the same file). The changed files join the certificate
+files of section 30: `ldap_conf` (keeps its owner and mode) and `ldap_ca`
+(`certs/site/ldap-ca.pem`, root:freerad 0640); they are checked in the validation copy, backed
+up, restored on a failed restart and by `rollback`, and listed in `certificates_changed`. When the
+directory is on and the apply changes `ldap_conf`, `ldap_ca` or the client CA, the helper **logs in
+to every server first** with the candidate settings (`ldapwhoami_bundled`, default
+`/opt/radius-admin-freeradius/libexec/ra-ldapwhoami`, else `ldapwhoami`, default
+`/usr/bin/ldapwhoami`; `-x -H <uri> -D <identity> -y <0600 file> -o nettimeout=N`, `-ZZ` for
+StartTLS, `LDAPTLS_REQCERT=demand`, `LDAPTLS_CACERT`/`LDAPTLS_CACERTDIR`; at most 45 s for all
+servers). `apply` refuses, changing nothing, when any server rejects the account or password
+("Invalid credentials") or none logs in; a server that cannot be reached is a warning while
+another one logs in. Missing `ldapwhoami`: refused. `validate` reports the same result
+(`directory_results`, `ok` false when it would be refused). Answers carry `directory_sha256`.
+`ldap_status` (read-only) → `{tool, configured, enabled, servers: [{uri, scheme, host, port}],
+start_tls, port, identity, base_dn, password_set, ca: {mode, file, path, certs}, net_timeout,
+res_timeout, require_cert}` (never the password). `ldap_test {"directory": <the document>}` →
+`{ok, message, results: [{server, ok, badcred, message}]}`; installs nothing. helper.conf:
+`ldapwhoami_bundled`, `ldapwhoami`, `ldap_system_ca_dir`.
+
+**Installer** (rule 10): `carry_over_secrets` keeps the server lines of each section separately
+(the live ldap_user lines replace the template's reference), the three timeouts of each section's
+`options { }`, and as before identity, base_dn, port, password and the TLS settings;
+`ldap_bind_try` reads `\'` in quoted values and uses `-ZZ` with `start_tls = yes`.
