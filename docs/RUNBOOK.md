@@ -29,7 +29,9 @@ Contents: 1 Prerequisites · 2 Plan the maintenance window · 3 Install step by 
 | Backup of the VM | hypervisor snapshot taken right before the window |
 
 `deploy/preflight.sh` checks all of this read-only and exits non-zero on blocking
-problems. Run it a few days before the window:
+problems. Run it a few days before the window. When the administrators reach the server through
+a router (the portal address is outside the management subnet), give both:
+`--admin-net CIDR --listen-ip IP`; the address must be on this server.
 
 ```bash
 sudo ./deploy/preflight.sh | tee /root/preflight-$(date +%F).txt

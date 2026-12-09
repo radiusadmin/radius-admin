@@ -2,7 +2,10 @@
 # radius-admin preflight: READ-ONLY report of everything the installer depends on.
 # Changes nothing. Exit status: 0 = no blocking problems, 1 = blocking problems found.
 #
-#   sudo ./deploy/preflight.sh [--sqlite PATH] [--admin-net CIDR] [--fips-mode on|off] [--ocsp-url URL]
+#   sudo ./deploy/preflight.sh [--sqlite PATH] [--admin-net CIDR] [--listen-ip IP] [--fips-mode on|off]
+#                              [--ocsp-url URL]
+#   --listen-ip: the portal address (default: the installed one, else this host's address in the
+#   management subnet); it may lie outside that subnet when the administrators are routed to it.
 #   --fips-mode: off = standard mode (default: the installed require_fips, else off); on = the
 #   FIPS checks below are blocking. --ocsp-url: the OCSP responder for client certificates
 #   ("" = none; default: the one in the installed nginx site, else none).
@@ -15,13 +18,15 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FIPS_MODE=""
 OCSP_URL=-
 OPT_ADMIN_NET=""
+OPT_LISTEN_IP=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         --sqlite) RA_SQLITE_DB=$2; shift 2 ;;
         --admin-net) OPT_ADMIN_NET=$2; shift 2 ;;
+        --listen-ip) OPT_LISTEN_IP=$2; shift 2 ;;
         --fips-mode) FIPS_MODE=$2; shift 2 ;;
         --ocsp-url) OCSP_URL=$2; shift 2 ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
@@ -44,6 +49,8 @@ done
 ADMIN_NET_NOTE=""
 if [[ -n $OPT_ADMIN_NET ]]; then RA_ADMIN_NET=$OPT_ADMIN_NET
 elif [[ $SETTINGS_SRC == "example defaults" ]]; then ADMIN_NET_NOTE=" (example default: pass --admin-net CIDR)"; fi
+LISTEN_IP=$OPT_LISTEN_IP
+[[ -n $LISTEN_IP ]] || LISTEN_IP=$(live_site listen_ip || live_nginx listen_ip || live_nft listen_ip || true)
 
 hdr "System"
 if [[ -r /etc/os-release ]]; then
@@ -230,8 +237,22 @@ else
 fi
 
 hdr "Network"
-VIP=$(detect_vlan_ip "$RA_ADMIN_NET" || true)
-if [[ -n $VIP ]]; then ok "address in admin network $RA_ADMIN_NET: $VIP ($(ip -o -4 addr show | awk -v a="$VIP" 'index($4, a"/")==1 {print $2}'))"; else bad "no local IPv4 address inside $RA_ADMIN_NET$ADMIN_NET_NOTE (nginx must bind to it; pass --listen-ip to install.sh)"; fi
+# The address nginx binds to: the given or installed listen address, which must be on this host
+# (it may lie outside the management subnet when the administrators are routed to it), else the
+# host's address inside that subnet.
+if [[ -n $LISTEN_IP ]]; then
+    LIF=$(ip -o addr show 2>/dev/null | awk -v a="$LISTEN_IP" 'index($4, a"/")==1 {print $2; exit}')
+    if [[ -z $LIF ]]; then bad "listen address $LISTEN_IP is not configured on this host (nginx must bind to it)"
+    elif python3 -I -c 'import ipaddress,sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' "$LISTEN_IP" "$RA_ADMIN_NET" 2>/dev/null; then
+        ok "listen address in admin network $RA_ADMIN_NET: $LISTEN_IP ($LIF)"
+    else
+        ok "listen address $LISTEN_IP ($LIF)"
+        info "admin network $RA_ADMIN_NET is routed to it (the portal firewall admits only that subnet)"
+    fi
+else
+    VIP=$(detect_vlan_ip "$RA_ADMIN_NET" || true)
+    if [[ -n $VIP ]]; then ok "address in admin network $RA_ADMIN_NET: $VIP ($(ip -o -4 addr show | awk -v a="$VIP" 'index($4, a"/")==1 {print $2}'))"; else bad "no local IPv4 address inside $RA_ADMIN_NET$ADMIN_NET_NOTE (nginx must bind to it; pass --listen-ip to install.sh)"; fi
+fi
 info "UDP listeners 1812/1813: $(ss -H -lun 2>/dev/null | awk '$4 ~ /:(1812|1813)$/ {print $4}' | tr '\n' ' ')"
 TCP=$(ss -H -ltn 2>/dev/null | awk '$4 ~ /:(80|443|5432)$/ {print $4}' | tr '\n' ' ')
 info "TCP listeners on 80/443/5432: ${TCP:-none}"

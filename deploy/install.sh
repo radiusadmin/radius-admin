@@ -350,7 +350,7 @@ app_env() { # run a command as radius-admin with the app environment
 phase_preflight() {
     hdr "Phase preflight (read-only)"
     local ocsp=""; (( OCSP_ON )) && ocsp=$RA_OCSP_URL
-    if ! "$HERE/preflight.sh" --sqlite "$RA_SQLITE_DB" --admin-net "$RA_ADMIN_NET" --fips-mode "$FIPS_MODE" --ocsp-url "$ocsp"; then
+    if ! "$HERE/preflight.sh" --sqlite "$RA_SQLITE_DB" --admin-net "$RA_ADMIN_NET" ${LISTEN_IP:+--listen-ip "$LISTEN_IP"} --fips-mode "$FIPS_MODE" --ocsp-url "$ocsp"; then
         if (( SKIP_PREFLIGHT )); then
             warn "preflight reported blocking failures; continuing because of --skip-preflight"
         else

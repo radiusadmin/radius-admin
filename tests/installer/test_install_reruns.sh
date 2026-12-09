@@ -99,6 +99,29 @@ if [[ -n $cidr ]]; then
           "$ROOT/deploy/preflight.sh" --sqlite "$W/no.db" 2>&1)
     grep -q 'example default' <<<"$out" \
         && pass "preflight alone on a new server: says the subnet is the example default" || fail "no default note: $(grep -E 'admin network|settings' <<<"$out" | head -3)"
+    # 5c. a routed management subnet: the listen address is on this host but outside admin_net
+    # (administrators reach it through a router). Preflight checks the listen address, not the subnet.
+    lip=${cidr%/*}
+    out=$(PATH=$W/bin:$PATH RA_RADDB=$W/raddb RA_SITE_YAML=$W/none RA_NGINX_SITE=$W/none RA_FIREWALL_NFT=$W/none \
+          "$ROOT/deploy/preflight.sh" --sqlite "$W/no.db" --admin-net 203.0.113.0/24 --listen-ip "$lip" 2>&1)
+    if grep -q "OK.*listen address $lip " <<<"$out" && grep -q 'INFO.*203.0.113.0/24 is routed' <<<"$out" \
+        && ! grep -q 'FAIL.*\(admin network\|inside 203\|listen address\)' <<<"$out"; then
+        pass "preflight: listen address outside a routed admin_net is accepted"
+    else fail "routed admin_net: $(grep -E 'listen address|admin network|inside' <<<"$out" | head -3)"; fi
+    out=$(PATH=$W/bin:$PATH RA_RADDB=$W/raddb RA_SITE_YAML=$W/none RA_NGINX_SITE=$W/none RA_FIREWALL_NFT=$W/none \
+          "$ROOT/deploy/preflight.sh" --sqlite "$W/no.db" --admin-net "$net" --listen-ip 198.51.100.77 2>&1)
+    grep -q 'FAIL.*listen address 198.51.100.77 is not configured on this host' <<<"$out" \
+        && pass "preflight: a listen address not on this host blocks" || fail "foreign listen address: $(grep -E 'listen address' <<<"$out" | head -2)"
+    printf 'server_name: portal.example.net\nadmin_net: 203.0.113.0/24\nlisten_ip: %s\n' "$lip" > "$W/site-routed.yaml"
+    out=$(PATH=$W/bin:$PATH RA_RADDB=$W/raddb RA_SITE_YAML=$W/site-routed.yaml RA_NGINX_SITE=$W/none RA_FIREWALL_NFT=$W/none \
+          "$ROOT/deploy/preflight.sh" --sqlite "$W/no.db" 2>&1)
+    grep -q "OK.*listen address $lip " <<<"$out" \
+        && pass "preflight alone: listen address from site.yaml" || fail "site.yaml listen_ip: $(grep -E 'listen address|admin network|inside' <<<"$out" | head -2)"
+    # install.sh hands its listen address to preflight
+    out=$(PATH=$W/bin:$PATH RA_RADDB=$W/raddb RA_SITE_YAML=$W/none RA_NGINX_SITE=$W/none RA_FIREWALL_NFT=$W/none \
+          "$INSTALL" --admin-net 203.0.113.0/24 --listen-ip "$lip" --phase preflight -y </dev/null 2>&1 || true)
+    grep -q "OK.*listen address $lip " <<<"$out" && ! grep -q 'no local IPv4 address inside' <<<"$out" \
+        && pass "install.sh passes --listen-ip to preflight" || fail "install.sh preflight: $(grep -E 'listen address|inside|ERROR' <<<"$out" | head -3)"
 else
     echo "SKIP: no global IPv4 address for the preflight settings test"
 fi
