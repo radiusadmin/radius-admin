@@ -781,6 +781,10 @@ CSV columns (header row required, exact names, any order tolerated by name):
   way install.sh does without answers: `site.yaml` (`live_site`), then the nginx site, then the
   firewall table; only with none of them the example defaults, and then the "no local IPv4
   address" failure says the subnet is the example default. It prints `settings from <source>`.
+  The portal address: `preflight.sh --listen-ip IP` (install.sh passes its listen address), else
+  the installed `listen_ip` (same sources); it must be configured on this host (blocking), and it
+  may lie outside `admin_net` (OK plus an info line: the administrators are routed to it). Only
+  without a listen address does preflight look for a host address inside `admin_net` (blocking).
 - **Portal settings without answers** (`update.sh`, which runs `install.sh --phase … -y`, or a
   phase run by hand): `server_name`, `admin_net`, `listen_ip` and `resolver` come from
   `/etc/radius-admin/site.yaml` (read with `ans_load`), else from the installed nginx site

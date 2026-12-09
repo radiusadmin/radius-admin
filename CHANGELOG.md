@@ -106,6 +106,11 @@ release, so previews sort after it.
   remote MFA server shows its shared secret the same way.
 
 ### Fixed
+- **A portal address outside the management subnet no longer stops the installer.** When the
+  administrators reach the server through a router (`listen_ip` outside `admin_net`), preflight
+  still looked for an address inside the subnet and stopped with "no local IPv4 address inside
+  …". It now checks the listen address instead: it must be on this server; the subnet only
+  decides who may connect.
 - **Re-authentication from a result page.** After the Duo check (or another result shown in
   place), an action that asked you to confirm your identity first ended in "Method Not Allowed"
   again. You now come back to the Duo page, or to the dashboard when there is no page to return to.
