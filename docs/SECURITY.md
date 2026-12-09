@@ -726,6 +726,7 @@ exception 8).
   `/etc/radius-admin/tls/server.key` root 0600). Audit records, the Apply diff and `cert_status`
   never contain key material; the diff shows a key fingerprint.
 - Allowed keys: RSA ≥ 3072, ECDSA P-256 / P-384; certificates signed with anything but SHA-256, SHA-384 or SHA-512 are refused
+  (PKCS#1 v1.5 or RSASSA-PSS; for PSS the MGF1 hash must be SHA-256/384/512 as well)
   (SPEC section 7). Keys made on the server use `python3-cryptography` on the system OpenSSL.
 - The helper checks every staged certificate and key again (it does not trust the app), installs
   them only through Apply with a backup, and restores everything when FreeRADIUS does not restart or

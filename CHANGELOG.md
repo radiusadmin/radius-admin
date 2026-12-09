@@ -39,6 +39,12 @@ release, so previews sort after it.
   still work on earlier releases), `/settings/licence` redirects to `/settings/license`, and the
   license page's history keeps earlier answers. Audit entries are now named `license.*`.
 
+### Fixed
+- **Certificates signed with RSA-PSS are accepted.** Apply refused a server certificate whose CA
+  signs with RSASSA-PSS (for example AD CS with the alternate signature algorithm on) with
+  "signature algorithm rsassaPss is not allowed", although it was signed with SHA-256. The
+  server now reads the PSS hash and accepts SHA-256, SHA-384 and SHA-512 (the MGF1 hash too).
+
 ## 0.3.1 - 2026-12-01
 
 ### Added

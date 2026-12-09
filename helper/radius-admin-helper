@@ -1368,6 +1368,11 @@ def _cert_info(cfg, pem):
                     ("sha256", r"(?i)sha256 Fingerprint=([0-9A-F:]+)")):
         m = re.search(rx, out, re.M)
         info[key] = m.group(1).strip() if m else ""
+    if info["sig"] == "rsassaPss":
+        # RSASSA-PSS names its hashes on lines of their own; absent ones print as "sha1 (default)"
+        m = re.search(r"^\s*Signature Algorithm: rsassaPss\s*\n\s*Hash Algorithm: (\S+)[^\n]*\n"
+                      r"\s*Mask Algorithm: mgf1 with (\S+)", out, re.M)
+        info["sig"] = "rsassaPss (%s, mgf1 %s)" % m.groups() if m else "rsassaPss (unknown parameters)"
     m = re.search(r"X509v3 Subject Alternative Name:[^\n]*\n\s*([^\n]*)", out)
     info["san"] = [s.strip() for s in m.group(1).split(",")] if m else []
     m = re.search(r"X509v3 Extended Key Usage:[^\n]*\n\s*([^\n]*)", out)
@@ -1396,6 +1401,14 @@ def _key_allowed(desc):
     return desc in ("ECDSA P-256", "ECDSA P-384", "ECDSA prime256v1", "ECDSA secp384r1")
 
 
+def _sig_allowed(sig):
+    """Signature hash SHA-256/384/512 (SPEC section 30); for RSASSA-PSS the MGF1 hash too."""
+    m = re.match(r"rsassaPss \((\S+), mgf1 (\S+)\)\Z", sig)
+    if m:
+        return all(h in ("sha256", "sha384", "sha512") for h in m.groups())
+    return bool(re.search(r"(?i)sha(256|384|512)", sig))
+
+
 def _check_server(cfg, section, what, server_name=None):
     if not isinstance(section, dict) or set(section) != {"cert", "key"}:
         raise HelperError("%s: expected {cert, key}" % what)
@@ -1412,7 +1425,7 @@ def _check_server(cfg, section, what, server_name=None):
     if not _key_allowed(leaf["key"]):
         raise HelperError("%s: key type %s is not allowed (use RSA 3072 or larger, or ECDSA P-256/P-384)"
                           % (what, leaf["key"]))
-    if not re.search(r"(?i)sha(256|384|512)", leaf["sig"]):
+    if not _sig_allowed(leaf["sig"]):
         raise HelperError("%s: signature algorithm %s is not allowed (SHA-256, SHA-384 or SHA-512 only)"
                           % (what, leaf["sig"]))
     if leaf["ca"]:

@@ -70,16 +70,17 @@ def ossl(*args, data=None):
 class Pki:
     """A throwaway CA and certificates issued by it."""
 
-    def __init__(self, d):
+    def __init__(self, d, key="ec:P-384"):
         self.d = d
         os.makedirs(d, exist_ok=True)
-        self.ca_key, self.ca = self.make("ca", "/CN=Example Test CA", ca=True)
+        self.ca_key, self.ca = self.make("ca", "/CN=Example Test CA", ca=True, key=key)
 
     def path(self, name):
         return os.path.join(self.d, name)
 
     def make(self, name, subj, ca=False, san=None, key="ec:P-384", days=30, eku="serverAuth", issuer=True,
-             start=None):
+             start=None, pss=None):
+        """pss: sign with RSASSA-PSS (needs an RSA CA), e.g. {"digest": "sha256", "mgf1": "sha256"}."""
         k = self.path(name + ".key")
         if key.startswith("rsa:"):
             ossl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:" + key[4:], "-out", k)
@@ -103,8 +104,12 @@ class Pki:
         else:
             csr = self.path(name + ".csr")
             ossl("req", "-new", "-key", k, "-subj", subj, "-out", csr)
+            sign = ["-sha384"]
+            if pss:
+                sign = ["-" + pss["digest"], "-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:digest",
+                        "-sigopt", "rsa_mgf1_md:" + pss["mgf1"]]
             ossl("x509", "-req", "-in", csr, "-CA", self.path("ca.pem"), "-CAkey", self.path("ca.key"),
-                 "-set_serial", "0x" + os.urandom(8).hex(), "-days", str(days), "-sha384", "-extfile", ext,
+                 "-set_serial", "0x" + os.urandom(8).hex(), "-days", str(days), *sign, "-extfile", ext,
                  "-out", crt)
         return open(k).read(), open(crt).read()
 
@@ -183,6 +188,33 @@ def test_validate_checks_candidate_in_copy_and_changes_nothing(cenv):
     assert not os.path.exists(site_file(cenv, "radius.pem"))
     import hashlib
     assert read(os.path.join(cenv.root, "checked.sha")).strip() == hashlib.sha256(s["cert"].strip().encode() + b"\n").hexdigest()
+
+
+@pytest.mark.parametrize("digest", ["sha256", "sha384", "sha512"])
+def test_rsa_pss_signed_certificate_accepted(cenv, digest):
+    # CAs such as AD CS with AlternateSignatureAlgorithm=1 sign with RSASSA-PSS; openssl prints the
+    # hash on lines of its own ("Signature Algorithm: rsassaPss", then "Hash Algorithm: sha256")
+    pki = Pki(os.path.join(cenv.root, "pki-rsa"), key="rsa:3072")
+    key, crt = pki.make("pss", "/CN=radius.example.net", san="DNS:radius.example.net", key="rsa:3072",
+                        pss={"digest": digest, "mgf1": digest})
+    stage_certs(cenv, {"eap_server": {"cert": crt, "key": key}, "client_ca": pki.ca})
+    r = cenv.call({"action": "validate"})
+    assert r["ok"], r
+    assert r["certificates_changed"] == ["eap_ca", "eap_cert", "eap_key"]
+    st = cenv.call({"action": "cert_status"})
+    assert st["ok"] and st["eap_server"] is None  # validate changes nothing
+
+
+@pytest.mark.parametrize("digest,mgf1", [("sha1", "sha256"), ("sha256", "sha1")])
+def test_rsa_pss_with_sha1_refused(cenv, digest, mgf1):
+    pki = Pki(os.path.join(cenv.root, "pki-rsa"), key="rsa:3072")
+    key, crt = pki.make("pss", "/CN=radius.example.net", san="DNS:radius.example.net", key="rsa:3072",
+                        pss={"digest": digest, "mgf1": mgf1})
+    stage_certs(cenv, {"eap_server": {"cert": crt, "key": key}})
+    for action in ("validate", "apply"):
+        r = cenv.call({"action": action})
+        assert r["ok"] is False and "signature algorithm rsassaPss" in r["message"], (action, r)
+    assert not os.path.exists(site_file(cenv, "radius.pem"))
 
 
 def test_apply_installs_and_rollback_removes(cenv):

@@ -2009,7 +2009,8 @@ optional password, or PKCS#12) or from a key and CSR made in the app (`python3-c
 ECDSA P-384 (default) / P-256, RSA 3072 / 4096; CN + DNS SANs, EKU serverAuth); the issued
 certificate is uploaded later and must match the CSR's key. Checks (app and helper alike):
 PEM certificates only, leaf first, not a CA, not expired, key RSA ≥ 3072 or ECDSA P-256/P-384
-(SPEC section 7), signature hash SHA-256/384/512, EKU absent or serverAuth, key matches, further
+(SPEC section 7), signature hash SHA-256/384/512 (RSASSA-PSS: hash and MGF1 hash; the helper
+reads both from `openssl x509 -text`), EKU absent or serverAuth, key matches, further
 certificates are CAs; CA bundle: CA certificates only, none expired.
 
 **Storage** `ui.tls_cert` (`sql/102-certificates.sql`): one row per kind the portal manages (no row:
