@@ -105,7 +105,16 @@ def index():
                            policy_sha=sha256_hex(policy) if policy is not None else None,
                            clients_sha=sha256_hex(clients) if clients is not None else None,
                            providers_sha=providers_sha256(providers),
+                           duo_restart=duo_restart(providers, applied["providers"]),
                            validation=None, status=status, format_upgrade=format_upgrade)
+
+
+def duo_restart(providers, applied):
+    """True when applying would restart the Duo Authentication Proxy: the helper installs and
+    restarts it only for a Duo configuration that differs from the live one (SPEC section 29.4).
+    Certificate and directory changes restart FreeRADIUS alone."""
+    new = providers.get("provider-duo")
+    return new is not None and new != applied.get("provider-duo")
 
 
 def _stage():

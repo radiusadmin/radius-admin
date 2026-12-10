@@ -1994,11 +1994,14 @@ unreachable). The portal pages that drive this follow.
   is on), the profile's commands or the generic text and the client count.
 - **Apply time.** Worst case of apply/rollback with a changed Duo file: lock 10 + validate 30 + 4 ×
   (restart 20 + wait 15) = 180 s. The app waits `helper_duo_timeout` (default 210 s; never less than
-  `helper_timeout`) for `apply` when the staged `provider-duo` differs from the applied copy, and for
-  `rollback` when a Duo configuration was applied or a Duo provider exists; otherwise
-  `helper_timeout` (120 s). gunicorn `--timeout 240`, nginx `proxy_read_timeout 240s`. The Apply
-  button's busy text says it can take a few minutes when providers are pending. No helper protocol
-  change.
+  `helper_timeout`) for `apply` when a staged `provider-duo`, `certificates` or `directory` file
+  differs from the applied copy (a certificate change may also reload the portal, a directory change
+  first logs in to the directory), and for `rollback` when a Duo configuration was applied or a Duo
+  provider exists; otherwise `helper_timeout` (120 s). gunicorn `--timeout 240`, nginx
+  `proxy_read_timeout 240s`. Only when the staged `provider-duo` differs from the applied copy does
+  the Apply button's confirmation name the Duo Authentication Proxy and its busy text say it can
+  take a few minutes; a certificate or directory change alone does not restart the proxy. No helper
+  protocol change.
 - **FIPS.** In FIPS mode the helper's `validate`/`apply`/`rollback` with a staged Duo file also
   require (`check_duo_fips`) that `<duo_dir>/.radius-admin` says `fips: true` (installed in FIPS
   mode) and that the verified catalog has an entry with that SHA-256, `fips: true`, not withdrawn;
