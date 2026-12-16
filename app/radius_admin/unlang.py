@@ -800,7 +800,7 @@ def render_policy(custom="", profile=None, others=()):
         "\t\t\t\treject\n"
         "\t\t\t}\n"
         "\t\t}\n"
-        "\t\t# Live decision (sql/106-mab-locks.sql): '<vlan>', 'disabled', 'expired',\n"
+        "\t\t# Live decision (sql/107-mab-locks.sql): '<vlan>', 'disabled', 'expired',\n"
         "\t\t# 'wrong-location' (locked to other switches or ports; recorded),\n"
         "\t\t# 'certificate' (the MAC has authenticated with 802.1X; never queued) or\n"
         "\t\t# 'unknown' (the MAC is then queued for one-click approval in the UI).\n"
