@@ -7,7 +7,7 @@
 -- and the values it returned before are unchanged, so a running policy keeps working (an older
 -- policy rejects 'wrong-location' through its catch-all branch, with the "not registered" reason).
 -- Idempotent, additive only: an older release ignores both tables, which then means no locks.
---   sudo -u postgres psql -v ON_ERROR_STOP=1 -d radius -f 106-mab-locks.sql
+--   sudo -u postgres psql -v ON_ERROR_STOP=1 -d radius -f 107-mab-locks.sql
 SET ROLE radius_owner;
 
 CREATE TABLE IF NOT EXISTS public.mab_device_lock (

@@ -2336,7 +2336,7 @@ res_timeout, require_cert}` (never the password). `ldap_test {"directory": <the 
 A MAB device can be **locked** to one or more locations; it is then accepted only when the
 request comes from one of them. A device without locations is accepted on any switch, as before.
 
-**Storage** (`sql/106-mab-locks.sql`, additive): `public.mab_device_lock` (`device_id` → `mab_device`
+**Storage** (`sql/107-mab-locks.sql`, additive): `public.mab_device_lock` (`device_id` → `mab_device`
 ON DELETE CASCADE, `nas cidr` = a switch address as a host route or a subnet of switches, `port text`
 = NAS-Port-Id as the switch sends it, at most 64 characters, no control characters or surrounding
 spaces, `''` = any port; unique on `(device_id, nas, lower(port))`; `created_at`, `created_by`).
@@ -2344,7 +2344,7 @@ spaces, `''` = any port; unique on `(device_id, nas, lower(port))`; `created_at`
 of the latest rejected attempt). radius_admin: CRUD on the locks, SELECT/DELETE on violations;
 radius_fr: no rights on either.
 
-**Decision.** `radius_admin_mab_hex(mac, nas_hex, port_hex)` (same signature, replaced in 106)
+**Decision.** `radius_admin_mab_hex(mac, nas_hex, port_hex)` (same signature, replaced in 107)
 decodes the NAS address (IPv4 `NAS-IP-Address`, 8 hex digits) and port (hex → UTF-8, first 64
 characters) before the lookup. Order: `disabled`, `expired`, then, when the device has lock rows
 and none matches (`nas_ip <<= lock.nas` and (`lock.port = ''` or `lower(lock.port) =
