@@ -3,12 +3,16 @@
 SPEC section 13: optional expiry (expires_at), vendor names (oui.py) and the
 unknown-device queue (public.mab_pending, filled by radius_admin_mab_hex(); shown through
 mab_pending_open, which leaves out MACs that authenticated with a certificate).
+SPEC section 34: locations (public.mab_device_lock) lock a device to switches and ports;
+attempts from elsewhere are rejected and the latest is kept in public.mab_lock_violation.
 """
 import csv
 import datetime
 import io
+import ipaddress
+import re
 
-from flask import Blueprint, abort, redirect, render_template, request, url_for
+from flask import Blueprint, abort, g, redirect, render_template, request, url_for
 
 from .. import db, oui
 from ..flashing import flash
@@ -23,6 +27,113 @@ PAGE = 100
 MAX_IMPORT = 5000
 MAX_IMPORT_LINES = 10000
 MAX_IMPORT_BYTES = 1024 * 1024
+MAX_LOCATIONS = 50
+MAX_PORT = 64
+_CNTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+# ---------------------------------------------------------------- locations (SPEC section 34)
+def _client_names(conn=None):
+    """lower(RADIUS client name) -> its address or subnet."""
+    return {r["name"].lower(): r["ipaddr"] for r in db.query("SELECT name, ipaddr FROM ui.radius_client", conn=conn)}
+
+
+def _parse_switch(token, clients):
+    """An IPv4 address or subnet, or the name of a RADIUS client -> ip_network."""
+    try:
+        net = ipaddress.ip_network(token, strict=True)
+    except ValueError as e:
+        if re.fullmatch(r"[0-9a-fA-F:./]+", token) and token.lower() not in clients:
+            raise ValueError("%s is not a valid address or subnet (%s)." % (token, e)) from None
+        addr = clients.get(token.lower())
+        if addr is None:
+            raise ValueError("%s is neither an IPv4 address nor the name of a RADIUS client." % token) from None
+        try:
+            net = ipaddress.ip_network(str(addr), strict=False)
+        except ValueError:
+            raise ValueError("The RADIUS client %s has no usable address." % token) from None
+    if net.version != 4:
+        raise ValueError("%s: locations are IPv4 only (switches report NAS-IP-Address)." % token)
+    return net
+
+
+def parse_locations(text, clients, sep="\n"):
+    """Lines of 'switch [port]' -> list of {"nas": "192.0.2.21/32", "port": "Gi1/0/5"}.
+    switch is an IPv4 address, an IPv4 subnet or a RADIUS client name; no port = any port.
+    Raises ValueError naming the bad line."""
+    out, seen = [], set()
+    for n, line in enumerate((text or "").split(sep), start=1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        where = "Location %d: " % n
+        try:
+            net = _parse_switch(parts[0], clients)
+        except ValueError as e:
+            raise ValueError(where + str(e)) from None
+        port = parts[1].strip() if len(parts) > 1 else ""
+        if port in ("*", "any"):
+            port = ""
+        if len(port) > MAX_PORT or _CNTRL.search(port):
+            raise ValueError(where + "the port name must be at most %d printable characters." % MAX_PORT)
+        key = (str(net), port.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"nas": str(net), "port": port})
+        if len(out) > MAX_LOCATIONS:
+            raise ValueError("At most %d locations per device." % MAX_LOCATIONS)
+    return out
+
+
+def location_label(loc):
+    """'192.0.2.21/32' + port -> '192.0.2.21 Gi1/0/5' (the form's notation)."""
+    net = ipaddress.ip_network(str(loc["nas"]), strict=False)
+    addr = str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+    return (addr + " " + loc["port"]).strip()
+
+
+def locations_text(locs):
+    return "\n".join(location_label(lo) for lo in locs)
+
+
+def load_locations(device_ids):
+    """device id -> [{"nas", "port", "switch_name", "client_id"}] (switch name when a RADIUS client matches)."""
+    if not device_ids:
+        return {}
+    rows = db.query("SELECT device_id, nas::text AS nas, port FROM mab_device_lock WHERE device_id = ANY(%s)"
+                    " ORDER BY device_id, nas, lower(port)", (list(device_ids),))
+    idx = ClientIndex.load() if rows else None
+    out = {}
+    for r in rows:
+        net = ipaddress.ip_network(r["nas"], strict=False)
+        c = idx.find(str(net.network_address)) if net.prefixlen == 32 else None
+        r["switch_name"], r["client_id"] = (c["name"], c["id"]) if c else (None, None)
+        r["label"] = location_label(r)
+        out.setdefault(r["device_id"], []).append(r)
+    return out
+
+
+def save_locations(device_id, locs):
+    """Replace the device's locations. Returns True when they changed (the last wrong-location
+    attempt is then cleared: it was judged against the old list)."""
+    old = {(str(r["nas"]), r["port"].lower()) for r in
+           db.query("SELECT nas::text AS nas, port FROM mab_device_lock WHERE device_id=%s", (device_id,))}
+    new = {(lo["nas"], lo["port"].lower()) for lo in locs}
+    if old == new:
+        return False
+    actor = g.user["username"] if g.get("user") else ""
+    db.execute("DELETE FROM mab_device_lock WHERE device_id=%s", (device_id,))
+    for lo in locs:
+        db.execute("INSERT INTO mab_device_lock (device_id, nas, port, created_by) VALUES (%s,%s,%s,%s)",
+                   (device_id, lo["nas"], lo["port"], actor))
+    db.execute("DELETE FROM mab_lock_violation WHERE device_id=%s", (device_id,))
+    return True
+
+
+def _violation(device_id):
+    return db.query_one("SELECT *, host(nas_ip) AS nas FROM mab_lock_violation WHERE device_id=%s", (device_id,))
 
 
 def _get(mid):
@@ -50,11 +161,28 @@ def index():
         where.append("expires_at IS NOT NULL AND expires_at <= now()")
     elif show == "expiring":
         where.append("expires_at > now() AND expires_at <= now() + interval '14 days'")
+    elif show == "wrong-location":
+        where.append("id IN (SELECT device_id FROM mab_lock_violation)")
+    elif show == "locked":
+        where.append("id IN (SELECT device_id FROM mab_device_lock)")
     w = (" WHERE " + " AND ".join(where)) if where else ""
     total = db.query_one("SELECT count(*) AS n FROM mab_device" + w, params)["n"]
     rows = db.query("SELECT *, (expires_at IS NOT NULL AND expires_at <= now()) AS expired"
                     " FROM mab_device" + w + " ORDER BY mac LIMIT %s OFFSET %s",
                     params + [PAGE, (page - 1) * PAGE])
+    ids = [r["id"] for r in rows]
+    locs = load_locations(ids)
+    idx = None
+    viol = {}
+    if ids:
+        for v in db.query("SELECT *, host(nas_ip) AS nas FROM mab_lock_violation WHERE device_id = ANY(%s)", (ids,)):
+            idx = idx or ClientIndex.load()
+            c = idx.find(v["nas"])
+            v["switch_name"] = c["name"] if c else None
+            viol[v["device_id"]] = v
+    for r in rows:
+        r["locations"] = locs.get(r["id"], [])
+        r["violation"] = viol.get(r["id"])
     return render_template("mab/index.html", devices=rows, q=q, show=show, page=page, total=total,
                            pages=max(1, (total + PAGE - 1) // PAGE), counts=_counts())
 
@@ -64,9 +192,12 @@ def _counts():
         "SELECT (SELECT count(*) FROM mab_pending_open WHERE NOT ignored) AS pending,"
         " (SELECT count(*) FROM mab_device WHERE expires_at IS NOT NULL AND expires_at <= now()) AS expired,"
         " (SELECT count(*) FROM mab_device WHERE expires_at > now()"
-        "  AND expires_at <= now() + interval '14 days') AS expiring")
+        "  AND expires_at <= now() + interval '14 days') AS expiring,"
+        " (SELECT count(DISTINCT device_id) FROM mab_device_lock) AS locked,"
+        " (SELECT count(*) FROM mab_lock_violation) AS wrong_location")
 
 
+LOCK_CHOICES = {"": "Any switch", "switch": "This switch", "port": "This port"}
 EXPIRY_CHOICES = (("", "Never"), ("1", "1 day"), ("7", "7 days"), ("30", "30 days"), ("90", "90 days"),
                   ("365", "1 year"))
 
@@ -110,7 +241,8 @@ def _parse():
     u = unlang()
     errors, d = {}, {"description": form_str("description", maxlen=200), "enabled": form_bool("enabled"),
                      "mac": form_str("mac", maxlen=40), "vlan": form_str("vlan", maxlen=8),
-                     "expires": form_str("expires", maxlen=20), "expires_at": None}
+                     "expires": form_str("expires", maxlen=20), "expires_at": None,
+                     "locations_text": form_str("locations", maxlen=20000), "locations": []}
     try:
         d["expires_at"] = parse_expiry_date(d["expires"])
     except ValueError as e:
@@ -124,6 +256,10 @@ def _parse():
         d["vlan"] = int(d["vlan"])
     except (ValueError, TypeError) as e:
         errors["vlan"] = str(e) or "VLAN must be 1-4094."
+    try:
+        d["locations"] = parse_locations(d["locations_text"], _client_names())
+    except ValueError as e:
+        errors["locations"] = str(e)
     return d, errors
 
 
@@ -139,10 +275,12 @@ def new():
             row = db.execute_returning(
                 "INSERT INTO mab_device (mac, vlan, description, enabled, expires_at) VALUES (%s,%s,%s,%s,%s)"
                 " RETURNING id", (d["mac"], d["vlan"], d["description"], d["enabled"], d["expires_at"]))
+            save_locations(row["id"], d["locations"])
             db.execute("DELETE FROM mab_pending WHERE mac=%s", (d["mac"],))
             ev("mab.create", object_type="mab_device", object_id=row["id"],
                detail={"mac": d["mac"], "vlan": d["vlan"], "enabled": d["enabled"],
-                       "expires_at": d["expires_at"].isoformat() if d["expires_at"] else None})
+                       "expires_at": d["expires_at"].isoformat() if d["expires_at"] else None,
+                       "locations": [location_label(lo) for lo in d["locations"]]})
             flash("Device %s registered. This is live now." % d["mac"], "success")
             return redirect(url_for("mab.index"))
     return render_template("mab/form.html", d=d, errors=errors, is_new=True), (400 if errors else 200)
@@ -154,9 +292,16 @@ def edit(mid):
     existing = _get(mid)
     d, errors = dict(existing), {}
     d["expires"] = expiry_date_value(existing["expires_at"])
+    old_locs = load_locations([mid]).get(mid, [])
+    d["locations_text"] = locations_text(old_locs)
+    violation = _violation(mid)
     if request.method == "POST":
         d, errors = _parse()
         d["id"] = mid
+        if violation and violation["nas"] and form_bool("allow_violation") and "locations" not in errors:
+            extra = {"nas": violation["nas"] + "/32", "port": violation["nas_port_id"] or ""}
+            if (extra["nas"], extra["port"].lower()) not in {(lo["nas"], lo["port"].lower()) for lo in d["locations"]}:
+                d["locations"].append(extra)
         # an unchanged (already past) expiry date may be kept while editing other fields
         if errors.get("expires") and d["expires"] == expiry_date_value(existing["expires_at"]):
             errors.pop("expires")
@@ -167,17 +312,24 @@ def edit(mid):
             db.execute("UPDATE mab_device SET mac=%s, vlan=%s, description=%s, enabled=%s, expires_at=%s,"
                        " updated_at=now() WHERE id=%s",
                        (d["mac"], d["vlan"], d["description"], d["enabled"], d["expires_at"], mid))
+            save_locations(mid, d["locations"])
 
             def _exp(v):
                 return v.isoformat() if v else None
             ev("mab.update", object_type="mab_device", object_id=mid,
                detail={"before": {"mac": existing["mac"], "vlan": existing["vlan"], "enabled": existing["enabled"],
-                                  "expires_at": _exp(existing["expires_at"])},
+                                  "expires_at": _exp(existing["expires_at"]),
+                                  "locations": [lo["label"] for lo in old_locs]},
                        "after": {"mac": d["mac"], "vlan": d["vlan"], "enabled": d["enabled"],
-                                 "expires_at": _exp(d["expires_at"])}})
+                                 "expires_at": _exp(d["expires_at"]),
+                                 "locations": [location_label(lo) for lo in d["locations"]]}})
             flash("Device %s saved. This is live now." % d["mac"], "success")
             return redirect(list_url("mab.index"))
-    return render_template("mab/form.html", d=d, errors=errors, is_new=False), (400 if errors else 200)
+    if violation:
+        c = ClientIndex.load().find(violation["nas"])
+        violation["switch_name"] = c["name"] if c else None
+    return render_template("mab/form.html", d=d, errors=errors, is_new=False, violation=violation), (
+        400 if errors else 200)
 
 
 @bp.route("/<int:mid>/delete", methods=["POST"])
@@ -190,9 +342,26 @@ def delete(mid):
     return redirect(list_url("mab.index"))
 
 
-def parse_csv(text):
-    """Parse mac,vlan,description lines. Returns (records, errors). Header row optional."""
+@bp.route("/<int:mid>/clear-wrong-location", methods=["POST"])
+@role_required("operator")
+def clear_violation(mid):
+    row = _get(mid)
+    v = _violation(mid)
+    if v:
+        db.execute("DELETE FROM mab_lock_violation WHERE device_id=%s", (mid,))
+        ev("mab.wrong_location_clear", object_type="mab_device", object_id=mid,
+           detail={"mac": row["mac"], "nas_ip": v["nas"], "nas_port_id": v["nas_port_id"], "attempts": v["attempts"]})
+    flash("Wrong-location warning for %s cleared. The device stays locked; a new attempt from elsewhere "
+          "shows it again." % row["mac"], "success")
+    return redirect(list_url("mab.index"))
+
+
+def parse_csv(text, clients=None):
+    """Parse mac,vlan,description[,expires[,locations]] lines. Returns (records, errors).
+    Header row optional. locations: 'switch [port]' entries separated by ';' (None when the
+    column is absent or empty, so an update keeps the device's current locations)."""
     u = unlang()
+    clients = _client_names() if clients is None else clients
     records, errors, seen = [], [], set()
     if len(text) > MAX_IMPORT_BYTES:
         return [], ["The input is larger than 1 MiB. Split it into smaller files."]
@@ -202,27 +371,28 @@ def parse_csv(text):
             if lineno > MAX_IMPORT_LINES:
                 errors.append("Too many lines (limit %d)." % MAX_IMPORT_LINES)
                 break
-            if _parse_row(u, lineno, row, records, errors, seen):
+            if _parse_row(u, lineno, row, records, errors, seen, clients):
                 break
     except csv.Error as e:
         errors.append("Line %d: not valid CSV (%s)." % (reader.line_num, str(e)[:100]))
     return records, errors
 
 
-def _parse_row(u, lineno, row, records, errors, seen):
+def _parse_row(u, lineno, row, records, errors, seen, clients):
     """Validate one CSV row. Returns True to stop parsing."""
     if not row or all(not c.strip() for c in row) or row[0].strip().startswith("#"):
         return False
     if lineno == 1 and row[0].strip().lower() == "mac":
         return False
-    if len(row) < 2 or len(row) > 4:
-        errors.append("Line %d: expected mac,vlan,description[,expires]." % lineno)
+    if len(row) < 2 or len(row) > 5:
+        errors.append("Line %d: expected mac,vlan,description[,expires[,locations]]." % lineno)
         return False
     try:
         mac = u.validate_mac(row[0].strip())
         u.validate_vlan(row[1].strip())
         vlan = int(row[1].strip())
-        expires_at = parse_expiry_date(row[3]) if len(row) == 4 else None
+        expires_at = parse_expiry_date(row[3]) if len(row) >= 4 else None
+        locs = parse_locations(row[4], clients, sep=";") if len(row) == 5 and row[4].strip() else None
     except (ValueError, TypeError) as e:
         errors.append("Line %d: %s" % (lineno, e))
         return False
@@ -231,7 +401,7 @@ def _parse_row(u, lineno, row, records, errors, seen):
         errors.append("Line %d: %s appears more than once." % (lineno, mac))
         return False
     seen.add(mac)
-    records.append((mac, vlan, desc, expires_at))
+    records.append((mac, vlan, desc, expires_at, locs))
     if len(records) > MAX_IMPORT:
         errors.append("Too many rows (limit %d)." % MAX_IMPORT)
         return True
@@ -256,23 +426,30 @@ def import_csv():
         if not errors:
             records, errors = parse_csv(text)
         if not errors:
-            added = updated = skipped = 0
-            for mac, vlan, desc, expires_at in records:
+            added = updated = skipped = locked = 0
+            for mac, vlan, desc, expires_at, locs in records:
                 ex = db.query_one("SELECT id FROM mab_device WHERE mac=%s", (mac,))
                 if ex and mode == "upsert":
-                    # an empty expires column keeps the device's current expiry
+                    # an empty expires (or locations) column keeps the device's current value
                     db.execute("UPDATE mab_device SET vlan=%s, description=%s,"
                                " expires_at=coalesce(%s, expires_at), updated_at=now() WHERE id=%s",
                                (vlan, desc, expires_at, ex["id"]))
+                    if locs is not None:
+                        save_locations(ex["id"], locs)
+                        locked += 1
                     updated += 1
                 elif ex:
                     skipped += 1
                 else:
-                    db.execute("INSERT INTO mab_device (mac, vlan, description, expires_at) VALUES (%s,%s,%s,%s)",
-                               (mac, vlan, desc, expires_at))
+                    row = db.execute_returning(
+                        "INSERT INTO mab_device (mac, vlan, description, expires_at) VALUES (%s,%s,%s,%s) RETURNING id",
+                        (mac, vlan, desc, expires_at))
+                    if locs:
+                        save_locations(row["id"], locs)
+                        locked += 1
                     db.execute("DELETE FROM mab_pending WHERE mac=%s", (mac,))
                     added += 1
-            result = {"added": added, "updated": updated, "skipped": skipped}
+            result = {"added": added, "updated": updated, "skipped": skipped, "locations_set": locked}
             ev("mab.import", object_type="mab_device", detail=dict(result, mode=mode))
             flash("Import finished: %(added)d added, %(updated)d updated, %(skipped)d already present. "
                   "This is live now." % result, "success")
@@ -349,6 +526,17 @@ def approve(mac):
     except ValueError as e:
         flash(str(e), "error")
         return _back()
+    lock = request.form.get("lock", "")
+    if lock not in LOCK_CHOICES or (lock and not p["nas_ip"]) or (lock == "port" and not p["nas_port_id"]):
+        flash("%s: choose where to lock it from the list." % p["mac"], "error")
+        return _back()
+    locs = []
+    if lock:
+        nas = str(p["nas_ip"]).split("/")[0]
+        if ipaddress.ip_address(nas).version != 4:
+            flash("%s: locations are IPv4 only." % p["mac"], "error")
+            return _back()
+        locs = [{"nas": nas + "/32", "port": p["nas_port_id"] if lock == "port" else ""}]
     if db.query_one("SELECT 1 FROM mab_device WHERE mac=%s", (p["mac"],)):
         db.execute("DELETE FROM mab_pending WHERE mac=%s", (p["mac"],))
         flash("%s is already registered." % p["mac"], "info")
@@ -359,13 +547,16 @@ def approve(mac):
     row = db.execute_returning(
         "INSERT INTO mab_device (mac, vlan, description, enabled, expires_at) VALUES (%s,%s,%s,true,%s) RETURNING id",
         (p["mac"], vlan, desc, expires_at))
+    save_locations(row["id"], locs)
     db.execute("DELETE FROM mab_pending WHERE mac=%s", (p["mac"],))
     ev("mab.approve", object_type="mab_device", object_id=row["id"],
        detail={"mac": p["mac"], "vlan": vlan, "attempts": p["attempts"],
                "nas_ip": str(p["nas_ip"]) if p["nas_ip"] else None, "nas_port_id": p["nas_port_id"],
-               "expires_at": expires_at.isoformat() if expires_at else None})
-    flash("%s approved into VLAN %d. The switch admits it at its next MAB attempt "
-          "(usually within a minute). This is live now." % (p["mac"], vlan), "success")
+               "expires_at": expires_at.isoformat() if expires_at else None,
+               "locations": [location_label(lo) for lo in locs]})
+    where = {"": "", "switch": " on this switch only", "port": " on this switch port only"}[lock]
+    flash("%s approved into VLAN %d%s. The switch admits it at its next MAB attempt "
+          "(usually within a minute). This is live now." % (p["mac"], vlan, where), "success")
     return _back()
 
 

@@ -2330,3 +2330,54 @@ res_timeout, require_cert}` (never the password). `ldap_test {"directory": <the 
 (the live ldap_user lines replace the template's reference), the three timeouts of each section's
 `options { }`, and as before identity, base_dn, port, password and the TLS settings;
 `ldap_bind_try` reads `\'` in quoted values and uses `-ZZ` with `start_tls = yes`.
+
+## 34. Change (2026-12-16): MAB devices locked to switches and ports
+
+A MAB device can be **locked** to one or more locations; it is then accepted only when the
+request comes from one of them. A device without locations is accepted on any switch, as before.
+
+**Storage** (`sql/106-mab-locks.sql`, additive): `public.mab_device_lock` (`device_id` → `mab_device`
+ON DELETE CASCADE, `nas cidr` = a switch address as a host route or a subnet of switches, `port text`
+= NAS-Port-Id as the switch sends it, at most 64 characters, no control characters or surrounding
+spaces, `''` = any port; unique on `(device_id, nas, lower(port))`; `created_at`, `created_by`).
+`public.mab_lock_violation` (one row per device: first/last seen, attempts, `nas_ip`, `nas_port_id`
+of the latest rejected attempt). radius_admin: CRUD on the locks, SELECT/DELETE on violations;
+radius_fr: no rights on either.
+
+**Decision.** `radius_admin_mab_hex(mac, nas_hex, port_hex)` (same signature, replaced in 106)
+decodes the NAS address (IPv4 `NAS-IP-Address`, 8 hex digits) and port (hex → UTF-8, first 64
+characters) before the lookup. Order: `disabled`, `expired`, then, when the device has lock rows
+and none matches (`nas_ip <<= lock.nas` and (`lock.port = ''` or `lower(lock.port) =
+lower(port)`)), **`wrong-location`**: the attempt is upserted into `mab_lock_violation` (best
+effort) and the device is not queued. A request without a usable NAS-IP-Address, or without
+NAS-Port-Id for a port lock, does not match (fail closed). Port names are compared exactly apart
+from case: no prefix match, no `Gi` ↔ `GigabitEthernet` translation.
+
+**Policy** (`unlang.py`): an `elsif` for `wrong-location` rejects with *radius-admin: MAB device is
+locked to other switch ports*; as before only a VLAN-number result accepts. A policy rendered
+before this change rejects `wrong-location` through its catch-all branch ("not registered"); the
+pending-changes banner offers the Apply that brings the new reason. `insight.REASON_HINTS` explains
+the reason in the auth log.
+
+**Console** (operator role, audited):
+
+- Device form: **Locked to** textarea, one location per line, `<switch> [<port>]`; the switch is an
+  IPv4 address, an IPv4 subnet or a RADIUS client name (stored as that client's address); `*` or
+  `any` (or nothing) as port = any port; duplicates dropped; at most 50; IPv6 refused. Saving
+  replaces the device's locations; when they change, its violation row is deleted. The form shows
+  the latest wrong-location attempt with *Also allow this port/switch*, which adds it on save.
+  `mab.create`/`mab.update` details carry `locations` (before/after).
+- List: column *Locked to* (switch names from RADIUS clients, port or "any port"; "Any switch"
+  when unlocked), a *Wrong location* tag with the latest attempt, filters *Locked to switches or
+  ports* and *Seen at a wrong location* (with counts), and *Clear warning*
+  (`POST /mab/<id>/clear-wrong-location`, audited `mab.wrong_location_clear`; the lock stays).
+- Unknown devices: *Approve* has a lock choice (*Any switch*, *This switch only*, *This port only*,
+  from the queue row's NAS address and port; offered only when known). `mab.approve` detail
+  carries `locations`.
+- CSV import: optional fifth column `locations`, entries separated by `;`, same syntax. On update
+  an empty column keeps the device's locations, a value replaces them. The import result's
+  audit detail counts `locations_set`.
+
+Limits: locking narrows where a copied MAC works; it does not stop someone who unplugs the device
+and uses its port (docs/SECURITY.md exception 3). Switches that report only IPv6 addresses
+(`NAS-IPv6-Address`) cannot be locked to.

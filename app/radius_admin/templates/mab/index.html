@@ -17,6 +17,8 @@
     <option value="" {{ 'selected' if not show }}>All devices</option>
     <option value="expiring" {{ 'selected' if show == 'expiring' }}>Expiring within 14 days ({{ counts.expiring }})</option>
     <option value="expired" {{ 'selected' if show == 'expired' }}>Expired ({{ counts.expired }})</option>
+    <option value="locked" {{ 'selected' if show == 'locked' }}>Locked to switches or ports ({{ counts.locked }})</option>
+    <option value="wrong-location" {{ 'selected' if show == 'wrong-location' }}>Seen at a wrong location ({{ counts.wrong_location }})</option>
   </select>
   <button class="btn btn-quiet" type="submit">Search</button>
   <span class="small muted">{{ total }} device{{ '' if total == 1 else 's' }}</span>
@@ -24,14 +26,18 @@
 <section class="panel flush">
 {% if devices %}
 <div class="table-wrap"><table>
-  <thead><tr><th scope="col">MAC address</th><th scope="col" class="num">VLAN</th><th scope="col">Description</th><th scope="col">Status</th><th scope="col">Expires</th><th scope="col" class="col-upd">Updated</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+  <thead><tr><th scope="col">MAC address</th><th scope="col" class="num">VLAN</th><th scope="col">Description</th><th scope="col">Status</th><th scope="col">Locked to</th><th scope="col">Expires</th><th scope="col" class="col-upd">Updated</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>{% for d in devices %}
   <tr class="{{ '' if d.enabled and not d.expired else 'is-off' }}">
     <td class="name-cell">{{ m.mac(d.mac) }}</td><td class="num"><span class="vlan">{{ d.vlan }}</span></td><td>{{ d.description }}</td>
-    <td>{% if d.expired %}<span class="tag tag-warn">Expired</span>{% else %}{{ m.onoff(d.enabled) }}{% endif %}</td>
+    <td>{% if d.expired %}<span class="tag tag-warn">Expired</span>{% else %}{{ m.onoff(d.enabled) }}{% endif %}
+      {% if d.violation %}<span class="tag tag-warn" title="Last rejected {{ d.violation.last_seen|dt }} from {{ d.violation.switch_name or d.violation.nas or 'an unknown switch' }}{% if d.violation.nas_port_id %} port {{ d.violation.nas_port_id }}{% endif %}">Wrong location</span>
+      <span class="cell-sub">{{ d.violation.switch_name or d.violation.nas or '?' }}{% if d.violation.nas_port_id %} {{ d.violation.nas_port_id }}{% endif %} · {{ d.violation.last_seen|ago }}</span>{% endif %}</td>
+    <td class="small">{% if d.locations %}{% for lo in d.locations[:2] %}<span class="nowrap">{% if lo.switch_name %}{{ lo.switch_name }}{% else %}<span class="mono">{{ lo.label.split(' ')[0] }}</span>{% endif %}{% if lo.port %} <span class="mono">{{ lo.port }}</span>{% else %} <span class="muted">any port</span>{% endif %}</span>{% if not loop.last %}<br>{% endif %}{% endfor %}{% if d.locations|length > 2 %}<span class="cell-sub">+{{ d.locations|length - 2 }} more</span>{% endif %}{% else %}<span class="muted">Any switch</span>{% endif %}</td>
     <td class="small">{% if d.expires_at %}{{ d.expires_at|dtc }}<span class="cell-sub">{{ d.expires_at|ago }}</span>{% else %}<span class="muted">Never</span>{% endif %}</td>
     <td class="nowrap small col-upd">{{ d.updated_at|dtc }}</td>
     <td class="row-actions">{% if has_role('operator') %}<a class="btn btn-quiet btn-small" href="{{ url_for('mab.edit', mid=d.id) }}">Edit</a>
+      {% if d.violation %}{{ m.post_button(url_for('mab.clear_violation', mid=d.id), 'Clear warning', 'btn btn-quiet btn-small') }}{% endif %}
       {{ m.post_button(url_for('mab.delete', mid=d.id), 'Delete', 'btn btn-danger-quiet btn-small', confirm='Remove ' ~ d.mac ~ '? It loses network access at its next authentication.') }}{% endif %}</td>
   </tr>{% endfor %}</tbody>
 </table></div>
