@@ -29,6 +29,14 @@ release, so previews sort after it.
   no longer offered. Servers without access to GitHub can import the catalog file.
 
 ### Changed
+- **Actions continue after you confirm your identity or sign in again.** When Apply and restart,
+  a settings save or any other admin action needed you to re-enter your password and second factor
+  (or confirm at your identity provider), the console used to drop the action and ask you to press
+  the button again. It now runs the action right after the confirmation. The same happens when your
+  session expired just before you pressed the button: instead of "Your form expired", you sign in
+  and the action continues, as long as you sign in as the same user. The form is kept encrypted for
+  up to 10 minutes and only that confirmation or sign-in sends it. File uploads still need to be
+  submitted again. Database migration `106-stepup-resume.sql` (additive).
 - **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
   provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
   silently with whatever account the browser is already using. Re-confirming your identity for an

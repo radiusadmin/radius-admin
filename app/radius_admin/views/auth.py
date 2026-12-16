@@ -9,8 +9,9 @@ from .. import db, mfa, sso
 from ..crypto import (b32, dummy_password_work, totp_new_secret, totp_uri, totp_verify,
                       verify_password)
 from ..flashing import flash
-from ..security import (banner_acknowledged, cfg, create_session, destroy_session,
-                        presented_cert, rotate_session, safe_next, set_banner_ack)
+from ..security import (banner_acknowledged, cfg, create_session, destroy_session, login_required,
+                        presented_cert, resume_after_sign_in, rotate_session, safe_next,
+                        set_banner_ack, take_resume, valid_resume_id)
 from ..services import get_settings
 from ..users import get_by_username
 from . import ev, form_str
@@ -134,7 +135,7 @@ def mfa_view():
             ev("auth.login", success=True, object_type="admin_user", object_id=user["id"],
                detail={"mfa": method})
             nxt = safe_next(request.args.get("next"))
-            return redirect(nxt or url_for("dashboard.index"))
+            return redirect(nxt or resume_after_sign_in() or url_for("dashboard.index"))
         mfa.record_attempt(user["username"], False)
         locked = mfa.register_failure(user)
         ev("auth.mfa", success=False, object_type="admin_user", object_id=user["id"],
@@ -245,7 +246,7 @@ def enroll():
             ev("auth.login", success=True, object_type="admin_user", object_id=user["id"],
                detail={"mfa": request.form.get("method"), "enrolled": True})
             flash("Two-factor authentication is set up.", "success")
-            return redirect(url_for("dashboard.index"))
+            return redirect(resume_after_sign_in() or url_for("dashboard.index"))
         mfa.record_attempt(user["username"], False)
         if mfa.register_failure(user):
             ev("auth.lockout", success=False, object_type="admin_user", object_id=user["id"])
@@ -264,9 +265,10 @@ def stepup():
     if not user or not g.session["mfa_ok"]:
         return redirect(url_for("auth.login"))
     nxt = safe_next(request.values.get("next")) or url_for("dashboard.index")
+    resume = valid_resume_id(request.values.get("resume"))     # a bounced POST to send again
     if user["auth_source"] == "saml":
         # Single sign-on users confirm their identity at the identity provider (ForceAuthn).
-        return redirect(url_for("sso.login", stepup="1", next=nxt))
+        return redirect(url_for("sso.login", stepup="1", next=nxt, **({"resume": resume} if resume else {})))
     error = None
     if request.method == "POST":
         if mfa.is_locked(user):
@@ -280,7 +282,7 @@ def stepup():
             db.execute("UPDATE ui.admin_user SET failed_count=0 WHERE id=%s", (user["id"],))
             rotate_session()
             ev("auth.stepup", object_type="admin_user", object_id=user["id"], detail={"mfa": method})
-            return redirect(nxt)
+            return redirect(url_for("auth.resume", id=resume, next=nxt) if resume else nxt)
         locked = mfa.register_failure(user)
         ev("auth.stepup", success=False, object_type="admin_user", object_id=user["id"],
            detail={"reason": "bad_password" if not pw_ok else "bad_mfa"})
@@ -290,8 +292,27 @@ def stepup():
             flash(GENERIC_FAIL, "error")
             return redirect(url_for("auth.login"))
         error = "Verification failed. Check your password and second factor."
-    return render_template("auth/stepup.html", next=nxt, error=error, cert=presented_cert(),
+    return render_template("auth/stepup.html", next=nxt, resume=resume, error=error, cert=presented_cert(),
                            user=user), (401 if error else 200)
+
+
+@bp.route("/stepup/resume")
+@login_required
+def resume():
+    """After step-up, or after signing in again when the session had expired on a form: send the
+    POST that was kept then (security.keep_for_resume) again.
+    The page holds a form with the kept fields and a fresh CSRF token, which app.js submits at
+    once (a Continue button without JS); the action itself checks role, CSRF and step-up as for
+    any POST. Nothing kept (expired, replaced by a newer one, already sent): back to `next`."""
+    nxt = safe_next(request.args.get("next")) or url_for("dashboard.index")
+    rid = valid_resume_id(request.args.get("id"))
+    if not g.session.get("stepup_ok"):
+        return redirect(url_for("auth.stepup", next=nxt, **({"resume": rid} if rid else {})))
+    kept = take_resume(rid)
+    if kept is None:
+        flash("Your earlier action was not sent. Submit the form again if you still need it.", "info")
+        return redirect(nxt)
+    return render_template("auth/resume.html", action=kept["path"], fields=kept["fields"], next=nxt)
 
 
 def inline_stepup(form):

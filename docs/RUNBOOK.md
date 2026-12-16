@@ -637,7 +637,8 @@ needs root.
 
 * Changes to **clients, access rules, custom policy, settings** are *pending* until
   applied. The dashboard shows a banner. Apply page → review the diff of both generated
-  files → **Validate** (no change) → **Apply** (step-up re-authentication required).
+  files → **Validate** (no change) → **Apply** (step-up re-authentication required; when it
+  asks you to confirm your identity, Apply continues by itself afterwards).
 * Apply = helper validates a private raddb copy as `freerad` → backs up the two live
   files to `/var/lib/radius-admin-helper/backups/<UTC ts>/` → installs them atomically →
   `systemctl restart freeradius` → waits ≤ 15 s for *active* and UDP 1812 → on failure

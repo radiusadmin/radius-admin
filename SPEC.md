@@ -213,6 +213,9 @@ ui.session(id serial PK, token_sha256 text UNIQUE NOT NULL, user_id int REFERENC
   created_at timestamptz NOT NULL DEFAULT now(), last_seen_at timestamptz NOT NULL DEFAULT now(),
   mfa_ok boolean NOT NULL DEFAULT false, stepup_at timestamptz, csrf_token text NOT NULL,
   ip inet, user_agent text)
+ui.resume_post(id_sha256 text PK, user_id int NOT NULL REFERENCES ui.admin_user ON DELETE CASCADE,
+  session_id int REFERENCES ui.session ON DELETE CASCADE, sealed bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now())   -- sql/106: kept POSTs (section 4)
 ui.login_attempt(id bigserial PK, ip inet, username text, success boolean, at timestamptz default now())
 ui.radius_client(
   id serial PK, name text UNIQUE NOT NULL CHECK (name ~ '^[A-Za-z0-9._-]{1,63}$'),
@@ -473,9 +476,30 @@ No Flask sessions/itsdangerous; own server-side sessions (§3.2).
 - CSRF token per session on every POST (hidden field) + Origin/Referer same-host check.
 - Step-up re-auth (password + MFA) within `stepup_minutes` for: apply, rollback,
   custom policy edit, settings, UI admin management, revealing a secret, MFA reset.
-  A GET whose step-up lapsed returns to itself after the re-authentication; a POST is not
-  replayed (the admin submits again) and returns to the form's `return_to`, else the page it was
-  sent from (Referer naming this host), else its own path; each only when it passes `safe_next`
+  A GET whose step-up lapsed returns to itself after the re-authentication. A POST whose step-up
+  lapsed continues after it, so the admin presses the button once: `stepup_required` seals the
+  request (its path and fields, without the CSRF token) into `ui.resume_post` (AES-256-GCM, data
+  key, AAD = user id + id; `session_id` = this session, one per session, a newer bounce replaces it)
+  and sends the browser to `/stepup?next=…&resume=<id>`. Only a successful step-up that presents
+  that id (the local form's hidden `resume`, or `/saml/login?stepup=1&resume=<id>`, whose
+  `next_path` becomes the resume page) leads to `GET /stepup/resume?id=<id>&next=…`. A plain
+  step-up (no id, or another one) never sends a kept POST, so an abandoned one cannot fire later.
+- A POST that arrives just after its session expired (idle or absolute limit; user enabled, MFA
+  done) and carries that session's own CSRF token (with the usual Origin/Referer check) is no
+  longer refused with 403: it is kept the same way with `session_id` NULL (one per user), its id
+  goes into the cookie `__Host-radius_admin_resume` (Secure, HttpOnly, SameSite=Strict, 10 min),
+  and the browser is sent to sign in. When the sign-in completes (second factor, enrollment, or
+  SSO, whose `next_path` is set from the cookie at `/saml/login`), the cookie is cleared and the
+  browser goes to `/stepup/resume?id=<id>`. A different user signing in gets nothing: a kept POST
+  is only ever taken for its own user.
+- `/stepup/resume` needs a current step-up (a fresh sign-in counts), takes the kept POST out of
+  `ui.resume_post` (at most 10 minutes old; for the signed-in user, kept by this session or by
+  none) and renders it as a form with the session's CSRF token, which `app.js` submits at once (a
+  Continue button without JS). The action then runs its normal role, CSRF and step-up checks.
+  Not kept, and submitted again by the admin as before: file uploads, `fetch()` calls asking for
+  JSON, forms over 256 KiB.
+  Either way the step-up page returns (when nothing is sent) to the form's `return_to`, else the
+  page it was sent from (Referer naming this host), else its own path; each only when it passes `safe_next`
   and is a page that answers GET (never a POST-only address, which would end in 405: a POST result
   shown in place, such as the Duo check at `/integrations/duo/test`, is not a page), else the
   dashboard. Every form on the Duo page carries `return_to=/integrations/duo` (`m.csrf(return_to)`).
