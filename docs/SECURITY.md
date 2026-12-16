@@ -716,22 +716,26 @@ exception 8).
   hash); unknown names are rejected by the directory search before any password check. The
   bench proves both with a stand-in ntlm_auth that records every call.
 
-## Actions that continue after step-up (SPEC section 4)
+## Actions that continue after confirming identity (SPEC section 4)
 
 When an admin presses a button whose step-up has lapsed (Apply, a Settings save, a Duo change…),
-the request is kept so it runs after the re-authentication without being submitted twice.
+or whose session expired a moment before, the request is kept so it runs after the
+re-authentication or the new sign-in without being submitted twice.
 
 * **Stored sealed, briefly.** The form fields (which may hold a secret the admin typed, such as
   an SMTP password or a shared secret) are sealed with the data key (AES-256-GCM, bound to the
-  session id) in the session's own row, `ui.session.resume_post`, never in a cookie or URL. One
-  slot per session; it is cleared when sent, after 10 minutes, and with the session (logout,
-  expiry, disable).
-* **Nothing is skipped.** The resume page needs a current step-up and only renders the kept form
-  with the session's new CSRF token; the browser submits it like any other POST, so role, CSRF,
-  Origin and step-up are checked again and the action is audited as usual.
-* **Only its own step-up sends it.** The kept form carries a random id; only the step-up started
-  for that id (local form or single sign-on with ForceAuthn) leads to it. A step-up started
-  anywhere else, or after the admin walked away from the prompt, never sends it.
+  user and a random id) in `ui.resume_post`, never in a cookie or URL; the database holds only the
+  SHA-256 of the id. Cleared when sent, after 10 minutes, and with its session or user.
+* **Nothing is skipped.** The resume page needs a current step-up (a fresh sign-in is one) and
+  only renders the kept form with the session's new CSRF token; the browser submits it like any
+  other POST, so role, CSRF, Origin and step-up are checked again and the action is audited as
+  usual.
+* **Only its own confirmation sends it.** After step-up, only the step-up started for that id
+  leads to it; a step-up started anywhere else, or after the admin walked away from the prompt,
+  never sends it. After an expired session, the form is kept only when it carries that session's
+  own CSRF token (so it was made by that session, not by another site), and it is sent only if the
+  **same user** signs in again in that browser (the id travels in a SameSite=Strict, HttpOnly
+  cookie). Anyone else signing in on that browser gets the dashboard, and the form is not sent.
 * **Not kept:** file uploads, `fetch()` calls and forms over 256 KiB. The admin submits those again
   after confirming, as before.
 

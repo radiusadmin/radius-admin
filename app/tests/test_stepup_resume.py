@@ -1,6 +1,7 @@
-"""An action bounced to step-up continues after the re-authentication (SPEC section 4): the POST
-is kept sealed in the session, and the page after a successful step-up sends it again with a
-fresh CSRF token, so the admin presses Apply (or any other button) once."""
+"""An action that needed the admin to confirm their identity continues afterwards (SPEC section 4):
+a POST bounced to step-up, or sent just after its session expired, is kept sealed, and the page
+after a successful step-up (or after the same user signs in again) sends it again with a fresh
+CSRF token, so the admin presses Apply (or any other button) once."""
 import html
 import io
 import re
@@ -85,7 +86,7 @@ def test_fields_are_kept_sealed_and_in_order(browser, superconn, logged_in):
     data = {"expected": "x", "note": "Kept-Value-Plain-7731"}
     nxt, rid = bounce(browser, "/apply/apply", data, csrf_page="/apply/")
     with superconn.cursor() as cur:
-        cur.execute("SELECT resume_post FROM ui.session")
+        cur.execute("SELECT sealed FROM ui.resume_post")
         blob = bytes(cur.fetchone()[0])
     assert b"Kept-Value-Plain-7731" not in blob and b"/apply" not in blob
     action, fields = resume_form(browser, confirm(browser, superconn, u, nxt, rid))
@@ -128,8 +129,8 @@ def test_expired_kept_post_is_not_sent(browser, superconn, logged_in, monkeypatc
     assert r.status_code == 302 and r.headers["Location"].endswith("/apply/")
     assert "Submit the form again" in browser.text(browser.get("/apply/"))
     with superconn.cursor() as cur:
-        cur.execute("SELECT resume_post IS NULL FROM ui.session")
-        assert cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM ui.resume_post")
+        assert cur.fetchone()[0] == 0
     assert applies(superconn) == 0
 
 
@@ -143,22 +144,24 @@ def test_resume_page_needs_a_fresh_stepup(browser, superconn, logged_in):
     assert parse_qs(loc.query)["resume"] == [rid]
 
 
-def test_kept_post_belongs_to_its_session(app, browser, superconn, logged_in, make_user):
-    """Sealed with the session id as associated data: copied to another session it does not open."""
+def test_kept_post_belongs_to_its_user_and_session(app, browser, superconn, logged_in, make_user):
+    """Another admin cannot send it, even holding the id; moved to them in the database it does
+    not open (sealed with the user and id as associated data)."""
     from conftest import Browser, login
-    u = logged_in("admin")
+    logged_in("admin")
     lapse(superconn)
     nxt, rid = bounce(browser, "/apply/apply", {"expected": ""}, csrf_page="/apply/")
     other = make_user(username="admin2", role="admin")
     b2 = Browser(app)
     login(b2, superconn, other)
-    with superconn.cursor() as cur:
-        cur.execute("UPDATE ui.session s SET resume_post = o.resume_post FROM ui.session o"
-                    " WHERE o.resume_post IS NOT NULL AND s.resume_post IS NULL")
-        cur.execute("UPDATE ui.session SET stepup_at = now()")
     r = b2.get("/stepup/resume?id=%s&next=/apply/" % rid)
     assert r.status_code == 302 and r.headers["Location"].endswith("/apply/")
-    assert u and applies(superconn) == 0
+    with superconn.cursor() as cur:
+        cur.execute("UPDATE ui.resume_post SET user_id = %s,"
+                    " session_id = (SELECT id FROM ui.session WHERE user_id = %s)", (other.id, other.id))
+    r = b2.get("/stepup/resume?id=%s&next=/apply/" % rid)
+    assert r.status_code == 302 and r.headers["Location"].endswith("/apply/")
+    assert applies(superconn) == 0
 
 
 def test_uploads_and_fetch_calls_are_not_kept(browser, superconn, logged_in):
@@ -171,3 +174,58 @@ def test_uploads_and_fetch_calls_are_not_kept(browser, superconn, logged_in):
     assert rid is None
     assert "submit the form again" in browser.text(browser.get("/apply/"))
 
+
+
+# ------------------------------------------------------------ session expired
+def expire(superconn):
+    with superconn.cursor() as cur:
+        cur.execute("UPDATE ui.session SET last_seen_at = now() - interval '1 day'")
+
+
+def test_form_sent_after_the_session_expired_continues_after_sign_in(browser, superconn, logged_in):
+    from conftest import login
+    u = logged_in("admin")
+    csrf = browser.csrf_from("/apply/")
+    expire(superconn)
+    r = browser.post("/apply/apply", {"expected": ""}, csrf=csrf, headers={"Referer": BASE_URL + "/apply/"})
+    assert r.status_code == 302 and urlsplit(r.headers["Location"]).path == "/login"   # not a 403
+    assert "your action continues" in browser.text(browser.get("/login"))
+    with superconn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM ui.session")
+        assert cur.fetchone()[0] == 0
+        cur.execute("SELECT user_id, session_id FROM ui.resume_post")
+        assert cur.fetchall() == [(u.id, None)]
+    loc = login(browser, superconn, u).headers["Location"]
+    assert urlsplit(loc).path == "/stepup/resume"
+    action, fields = resume_form(browser, loc)
+    assert action == "/apply/apply"
+    r = send(browser, action, fields)
+    assert r.status_code == 200 and "applied" in browser.text(r)
+    assert applies(superconn) == 1
+    # the cookie is used once: the next sign-in goes to the dashboard
+    browser.post("/logout", csrf_page="/apply/")
+    assert urlsplit(login(browser, superconn, u).headers["Location"]).path in ("/", "/dashboard")
+
+
+def test_another_user_signing_in_does_not_get_it(app, browser, superconn, logged_in, make_user):
+    from conftest import login
+    logged_in("admin")
+    csrf = browser.csrf_from("/apply/")
+    expire(superconn)
+    browser.post("/apply/apply", {"expected": ""}, csrf=csrf)
+    other = make_user(username="admin2", role="admin")
+    loc = login(browser, superconn, other).headers["Location"]
+    r = browser.get(loc)
+    assert r.status_code == 302 and urlsplit(r.headers["Location"]).path in ("/", "/dashboard")
+    assert applies(superconn) == 0
+
+
+def test_expired_session_keeps_only_its_own_forms(browser, superconn, logged_in):
+    """Without the expired session's own CSRF token the request is refused as before; nothing kept."""
+    logged_in("admin")
+    expire(superconn)
+    r = browser.post("/apply/apply", {"expected": ""}, csrf="not-the-session-token")
+    assert r.status_code == 403
+    with superconn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM ui.resume_post")
+        assert cur.fetchone()[0] == 0

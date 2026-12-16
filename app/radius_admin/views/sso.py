@@ -6,7 +6,7 @@ from .. import db, mfa, sso
 from ..crypto import constant_time_eq, random_token, sha256_hex
 from ..flashing import flash
 from ..security import (ROLES, banner_acknowledged, create_session, role_required, safe_next,
-                        stepup_required, valid_resume_id)
+                        resume_after_sign_in, stepup_required, valid_resume_id)
 from ..services import get_settings, set_setting
 from . import ev, form_bool, form_str
 
@@ -49,6 +49,10 @@ def login():
         resume = valid_resume_id(request.args.get("resume"))
         if resume:                       # a POST bounced to step-up: send it again afterwards
             nxt = url_for("auth.resume", id=resume, next=nxt)
+    else:
+        # a form kept when the session expired: continue there after signing in (the identity
+        # provider's answer is a cross-site POST that does not carry the SameSite=Strict cookie)
+        nxt = resume_after_sign_in() or nxt
     try:
         reqid, location = sso.authn_request(_base_url(), s, relay_state="", force=stepup)
     except Exception:

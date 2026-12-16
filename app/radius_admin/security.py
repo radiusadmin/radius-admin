@@ -3,7 +3,6 @@ import functools
 import hmac
 import json
 import re
-import time
 from urllib.parse import unquote, urlsplit
 
 from flask import abort, current_app, g, redirect, request, url_for
@@ -29,6 +28,7 @@ PENDING_MFA_MAX_MINUTES = 10
 RESUME_TTL_SECONDS = 600
 RESUME_MAX_BYTES = 256 * 1024
 RESUME_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
+RESUME_COOKIE = "__Host-radius_admin_resume"     # the id of a form kept when the session expired
 
 
 def cfg():
@@ -154,6 +154,12 @@ def load_session():
     expired = row["idle_expired"] or row["abs_expired"] or not row["enabled"] or (
         not row["mfa_ok"] and row["pending_expired"])
     if expired:
+        if (request.method == "POST" and row["enabled"] and row["mfa_ok"] and same_origin_ok()
+                and constant_time_eq(request.form.get("csrf_token", ""), row["csrf_token"])):
+            # A form of this session, sent after it expired: keep it so it continues once the
+            # same user has signed in again (check_csrf sends the browser to sign in).
+            g.expired_form = True
+            g.set_resume_cookie = keep_for_resume(row["user_id"], None)
         db.execute("DELETE FROM ui.session WHERE id=%s", (row["sid"],))
         g.clear_cookie = True
         g.session_expired = True
@@ -174,6 +180,10 @@ def load_session():
 
 
 def apply_cookie(response):
+    if g.get("set_resume_cookie"):
+        response.set_cookie(RESUME_COOKIE, g.set_resume_cookie, max_age=RESUME_TTL_SECONDS, **_cookie_kwargs())
+    elif g.get("clear_resume_cookie"):
+        response.delete_cookie(RESUME_COOKIE, path="/", secure=True, httponly=True, samesite="Strict")
     if g.get("set_cookie"):
         response.set_cookie(COOKIE, g.set_cookie, **_cookie_kwargs())
     elif g.get("clear_cookie"):
@@ -198,6 +208,11 @@ def check_csrf():
     """Called for every POST. Authenticated: session token. Pre-auth: double-submit."""
     if not same_origin_ok():
         abort(403, "Request origin could not be verified.")
+    if g.get("expired_form"):        # a form of the session that just expired (load_session)
+        flash("Your session expired. Sign in again" +
+              (" and your action continues." if g.get("set_resume_cookie") else ", then submit the form again."),
+              "info")
+        abort(redirect(url_for("auth.login")))
     sent = request.form.get("csrf_token", "")
     if g.get("session"):
         expected = g.session["csrf_token"]
@@ -303,7 +318,7 @@ def stepup_required(view):
     """Require password + MFA re-verification within stepup_minutes.
 
     GET requests are redirected to the step-up page and come back. A POST whose step-up has
-    lapsed is kept in the session (keep_for_resume) and sent again by the browser once the
+    lapsed is kept for its session (keep_for_resume) and sent again by the browser once the
     re-authentication succeeds (auth.resume), so the admin does not have to submit it twice;
     one that cannot be kept (a file upload, a fetch() call) must be submitted again.
     """
@@ -315,7 +330,7 @@ def stepup_required(view):
                 args["next"] = request.full_path if request.query_string else request.path
             else:
                 args["next"] = _stepup_return()
-                args["resume"] = keep_for_resume()
+                args["resume"] = keep_for_resume(g.user["id"], g.session["id"])
                 if not args["resume"]:
                     flash("Confirm your identity, then submit the form again.", "info")
             return redirect(url_for("auth.stepup", **{k: v for k, v in args.items() if v}))
@@ -323,31 +338,36 @@ def stepup_required(view):
     return wrapped
 
 
-def _resume_aad(session_id):
-    return b"radius-admin stepup-resume v1 session=%d" % session_id
+def _resume_aad(user_id, rid):
+    return b"radius-admin resume v1 user=%d id=%s" % (user_id, rid.encode())
 
 
-def keep_for_resume():
+def keep_for_resume(user_id, session_id):
     """Seal the current POST (its address and fields, without the CSRF token, which is renewed)
-    into the session so it can be sent again after step-up. Returns the id the step-up must
-    present to send it, or None when the request cannot be replayed: a file upload, a fetch()
-    call asking for JSON, an address that is not a safe local path, or a form over
-    RESUME_MAX_BYTES. One slot per session: a newer bounced POST replaces an older one."""
+    into ui.resume_post so it can be sent again once the admin has confirmed their identity:
+    after step-up (session_id: the session it belongs to) or after signing in again when the
+    session expired (session_id None). Returns the id that must be presented to send it, or None
+    when the request cannot be replayed: a file upload, a fetch() call asking for JSON, an
+    address that is not a safe local path, or a form over RESUME_MAX_BYTES. One per session, and
+    one per user for sign-in: a newer one replaces the older; expired ones are removed here."""
     if request.files or request.headers.get("Accept", "").startswith("application/json"):
         return None
     path = safe_next(request.full_path if request.query_string else request.path)
     if not path:
         return None
     rid = random_token(24)
-    doc = json.dumps({"id": rid, "path": path, "at": int(time.time()),
+    doc = json.dumps({"path": path,
                       "fields": [[k, v] for k, v in request.form.items(multi=True) if k != "csrf_token"]},
                      separators=(",", ":")).encode()
     if len(doc) > RESUME_MAX_BYTES:
         return None
-    blob = current_app.config["RA_DATA_KEY"].encrypt(doc, _resume_aad(g.session["id"]))
+    blob = current_app.config["RA_DATA_KEY"].encrypt(doc, _resume_aad(user_id, rid))
     # optional: before sql/106 is loaded (during an upgrade) the POST is simply not kept
-    kept = db.query_one_optional("UPDATE ui.session SET resume_post=%s WHERE id=%s RETURNING id",
-                                 (blob, g.session["id"]))
+    kept = db.query_one_optional(
+        "WITH gone AS (DELETE FROM ui.resume_post WHERE created_at < now() - make_interval(secs => %s)"
+        " OR (user_id = %s AND session_id IS NOT DISTINCT FROM %s))"
+        " INSERT INTO ui.resume_post (id_sha256, user_id, session_id, sealed) VALUES (%s,%s,%s,%s)"
+        " RETURNING id_sha256", (RESUME_TTL_SECONDS, user_id, session_id, sha256_hex(rid), user_id, session_id, blob))
     return rid if kept else None
 
 
@@ -356,30 +376,39 @@ def valid_resume_id(value):
 
 
 def take_resume(rid):
-    """The POST kept for step-up `rid` as {"path", "fields"}, removed from the session. None when
-    there is none, it was kept for another step-up (a newer one replaced it; it stays), it is
-    older than RESUME_TTL_SECONDS or it does not open with this session's key (both dropped)."""
+    """The POST kept under `rid` as {"path", "fields"}, removed from the store. Only for the
+    signed-in user, and only one kept by this session (step-up) or by none (sign-in after the
+    session expired). None when there is no such POST (another user, another session, already
+    sent, replaced by a newer one), or it is older than RESUME_TTL_SECONDS."""
     if not valid_resume_id(rid):
         return None
-    row = db.query_one_optional("SELECT resume_post FROM ui.session WHERE id=%s", (g.session["id"],))
-    if not row or row["resume_post"] is None:
+    row = db.query_one_optional(
+        "DELETE FROM ui.resume_post WHERE id_sha256 = %s AND user_id = %s"
+        " AND (session_id = %s OR session_id IS NULL)"
+        " RETURNING sealed, created_at > now() - make_interval(secs => %s) AS fresh",
+        (sha256_hex(rid), g.user["id"], g.session["id"], RESUME_TTL_SECONDS))
+    if not row or not row["fresh"]:
         return None
     try:
-        doc = json.loads(current_app.config["RA_DATA_KEY"].decrypt(row["resume_post"],
-                                                                   _resume_aad(g.session["id"])))
+        doc = json.loads(current_app.config["RA_DATA_KEY"].decrypt(row["sealed"], _resume_aad(g.user["id"], rid)))
     except Exception:
-        doc = None
-    if doc is not None and not constant_time_eq(str(doc.get("id", "")), rid):
         return None
-    db.execute("UPDATE ui.session SET resume_post=NULL WHERE id=%s", (g.session["id"],))
-    if doc is None or not (0 <= time.time() - doc.get("at", 0) <= RESUME_TTL_SECONDS):
-        return None
-    path = safe_next(doc.get("path"))
-    fields = doc.get("fields")
-    if not path or not isinstance(fields, list):
+    path = safe_next(doc.get("path")) if isinstance(doc, dict) else None
+    fields = doc.get("fields") if path else None
+    if not isinstance(fields, list):
         return None
     return {"path": path, "fields": [(str(k), str(v)) for k, v in fields]}
 
+
+def resume_after_sign_in():
+    """Where a completed sign-in continues when this browser's session had expired on a form
+    (RESUME_COOKIE): the resume page, which sends it only if the same user signed in. None
+    otherwise. Clears the cookie."""
+    rid = valid_resume_id(request.cookies.get(RESUME_COOKIE))
+    if not rid:
+        return None
+    g.clear_resume_cookie = True
+    return url_for("auth.resume", id=rid)
 
 def _answers_get(path):
     """True when `path` (a safe local path) is a page: a route that answers GET. A POST result

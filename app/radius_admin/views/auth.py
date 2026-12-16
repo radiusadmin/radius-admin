@@ -10,8 +10,8 @@ from ..crypto import (b32, dummy_password_work, totp_new_secret, totp_uri, totp_
                       verify_password)
 from ..flashing import flash
 from ..security import (banner_acknowledged, cfg, create_session, destroy_session, login_required,
-                        presented_cert, rotate_session, safe_next, set_banner_ack, take_resume,
-                        valid_resume_id)
+                        presented_cert, resume_after_sign_in, rotate_session, safe_next,
+                        set_banner_ack, take_resume, valid_resume_id)
 from ..services import get_settings
 from ..users import get_by_username
 from . import ev, form_str
@@ -135,7 +135,7 @@ def mfa_view():
             ev("auth.login", success=True, object_type="admin_user", object_id=user["id"],
                detail={"mfa": method})
             nxt = safe_next(request.args.get("next"))
-            return redirect(nxt or url_for("dashboard.index"))
+            return redirect(nxt or resume_after_sign_in() or url_for("dashboard.index"))
         mfa.record_attempt(user["username"], False)
         locked = mfa.register_failure(user)
         ev("auth.mfa", success=False, object_type="admin_user", object_id=user["id"],
@@ -246,7 +246,7 @@ def enroll():
             ev("auth.login", success=True, object_type="admin_user", object_id=user["id"],
                detail={"mfa": request.form.get("method"), "enrolled": True})
             flash("Two-factor authentication is set up.", "success")
-            return redirect(url_for("dashboard.index"))
+            return redirect(resume_after_sign_in() or url_for("dashboard.index"))
         mfa.record_attempt(user["username"], False)
         if mfa.register_failure(user):
             ev("auth.lockout", success=False, object_type="admin_user", object_id=user["id"])
@@ -299,7 +299,8 @@ def stepup():
 @bp.route("/stepup/resume")
 @login_required
 def resume():
-    """After step-up: send the POST that was bounced to it (security.keep_for_resume) again.
+    """After step-up, or after signing in again when the session had expired on a form: send the
+    POST that was kept then (security.keep_for_resume) again.
     The page holds a form with the kept fields and a fresh CSRF token, which app.js submits at
     once (a Continue button without JS); the action itself checks role, CSRF and step-up as for
     any POST. Nothing kept (expired, replaced by a newer one, already sent): back to `next`."""
@@ -309,7 +310,7 @@ def resume():
         return redirect(url_for("auth.stepup", next=nxt, **({"resume": rid} if rid else {})))
     kept = take_resume(rid)
     if kept is None:
-        flash("Identity confirmed. Submit the form again to continue.", "info")
+        flash("Your earlier action was not sent. Submit the form again if you still need it.", "info")
         return redirect(nxt)
     return render_template("auth/resume.html", action=kept["path"], fields=kept["fields"], next=nxt)
 
