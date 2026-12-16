@@ -8,6 +8,12 @@ release, so previews sort after it.
 ## Unreleased
 
 ### Added
+- **MAB devices locked to switches and ports.** A MAB device can be limited to certain
+  switches, subnets of switches or single ports; MAB from anywhere else is rejected, and the
+  device list flags the attempt with the switch and port it came from. Unknown devices can be
+  approved for the switch or port they were seen on with one click, and the CSV import takes the
+  locations as an optional fifth column. Devices without locations work as before. Apply once
+  after upgrading so these rejects show their own reason. RUNBOOK §6.6.
 - **Directory settings in the console.** Settings → Directory changes the LDAP connection
   FreeRADIUS uses: the servers (in failover order, each with its port), LDAPS or StartTLS, the
   bind account and password, the search base, the CA the directory's certificate is checked

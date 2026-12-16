@@ -100,7 +100,11 @@ fingerprints (`hashlib`).
    MAB devices are restricted to a pre-registered list, the `Calling-Station-Id` must
    match, and each device is placed in a dedicated VLAN; they should get only the access
    they need (printers/IoT VLAN with ACLs). The User-Password in MAB requests is the MAC
-   and is not a secret.
+   and is not a secret. A device can also be locked to switches and ports (SPEC section 34):
+   a copied MAC then works only there. That narrows spoofing but does not prevent it: whoever
+   unplugs the device can use its port. The lock trusts the NAS-IP-Address and NAS-Port-Id a
+   switch reports, i.e. any RADIUS client holding a valid shared secret; a request without them
+   is rejected for a locked device.
 4. **TOTP uses HMAC-SHA1** — HMAC-SHA1 remains approved (SP 800-131A Rev. 2) and is
    computed by the FIPS provider; SHA-1 is not used for anything else.
 5. **LDAPS to Active Directory does not go through the OpenSSL FIPS provider — only with the

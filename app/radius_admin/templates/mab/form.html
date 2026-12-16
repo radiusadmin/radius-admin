@@ -19,6 +19,14 @@
   <input id="expires" name="expires" type="date" value="{{ d.expires or '' }}" class="select-auto"{{ m.described(errors, 'expires', True) }}>
   <p id="expires-hint" class="small muted">Access ends at the end of this day (UTC). Leave empty for no expiry. Expired devices are rejected but stay listed so they can be renewed.</p>
   {{ m.field_error(errors, 'expires') }}
+  <label for="locations">Locked to (optional)</label>
+  <textarea id="locations" name="locations" rows="3" class="mono" spellcheck="false" placeholder="192.0.2.21 GigabitEthernet1/0/5"{{ m.described(errors, 'locations', True) }}>{{ d.locations_text or '' }}</textarea>
+  <p id="locations-hint" class="small muted">One location per line: a switch (IPv4 address, subnet or RADIUS client name), then optionally a port exactly as the switch reports it in NAS-Port-Id (case is ignored). No port means any port on that switch. Leave empty to accept the device on any switch. Attempts from anywhere else are rejected.</p>
+  {{ m.field_error(errors, 'locations') }}
+  {% if violation %}
+  <div class="flash flash-warn" role="status"><p>Last rejected at a location it is not locked to: {% if violation.switch_name %}{{ violation.switch_name }} ({{ violation.nas }}){% else %}<span class="mono">{{ violation.nas or 'unknown switch' }}</span>{% endif %}{% if violation.nas_port_id %} port <span class="mono">{{ violation.nas_port_id }}</span>{% endif %}, {{ violation.last_seen|ago }} ({{ violation.attempts }} attempt{{ '' if violation.attempts == 1 else 's' }}).</p>
+  {% if violation.nas %}<label class="check"><input type="checkbox" name="allow_violation" value="1"> Also allow this {{ 'port' if violation.nas_port_id else 'switch' }}</label>{% endif %}</div>
+  {% endif %}
   <label class="check"><input type="checkbox" name="enabled" value="1" {{ 'checked' if d.enabled else '' }}> Enabled</label>
   <div class="actions"><button type="submit" class="btn btn-primary">{{ 'Add device' if is_new else 'Save device' }}</button>
   <a class="btn btn-quiet" href="{{ list_url('mab.index') }}">Cancel</a></div>
