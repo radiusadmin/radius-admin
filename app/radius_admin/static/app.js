@@ -576,7 +576,8 @@
           buttons.forEach(function (b) { b.disabled = false; });
           syncBulk();
         };
-        fetch(form.action, {method: "POST", credentials: "same-origin", headers: {Accept: "application/json"}, body: body})
+        // getAttribute: the forms have a control named "action", which hides the action property
+        fetch(form.getAttribute("action"), {method: "POST", credentials: "same-origin", headers: {Accept: "application/json"}, body: body})
           .then(function (r) {
             if ((r.headers.get("Content-Type") || "").indexOf("application/json") !== 0) {
               if (r.ok) { window.location.reload(); return null; }      // signed out
