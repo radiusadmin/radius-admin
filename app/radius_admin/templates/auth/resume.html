@@ -1,0 +1,16 @@
+{% extends "auth/_frame.html" %}
+{% import "_macros.html" as m %}
+{% block title %}Continuing{% endblock %}
+{# Sends the POST that was bounced to step-up again (views/auth.py resume). app.js submits the
+   form at once; without JS the admin presses Continue. #}
+{% block gate %}
+<h1>Identity confirmed</h1>
+<p>Continuing with your action…</p>
+<form method="post" action="{{ action }}" data-resume class="stack">
+  {{ m.csrf() }}
+  {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
+  <button type="submit" class="btn btn-primary btn-block">Continue</button>
+  <a class="btn btn-quiet btn-block" href="{{ next }}">Cancel</a>
+</form>
+{% endblock %}

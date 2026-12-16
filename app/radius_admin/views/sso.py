@@ -6,7 +6,7 @@ from .. import db, mfa, sso
 from ..crypto import constant_time_eq, random_token, sha256_hex
 from ..flashing import flash
 from ..security import (ROLES, banner_acknowledged, create_session, role_required, safe_next,
-                        stepup_required)
+                        stepup_required, valid_resume_id)
 from ..services import get_settings, set_setting
 from . import ev, form_bool, form_str
 
@@ -46,6 +46,9 @@ def login():
         if not g.get("user") or not g.session["mfa_ok"] or g.user["auth_source"] != "saml":
             return redirect(url_for("auth.login"))
         session_id = g.session["id"]
+        resume = valid_resume_id(request.args.get("resume"))
+        if resume:                       # a POST bounced to step-up: send it again afterwards
+            nxt = url_for("auth.resume", id=resume, next=nxt)
     try:
         reqid, location = sso.authn_request(_base_url(), s, relay_state="", force=stepup)
     except Exception:

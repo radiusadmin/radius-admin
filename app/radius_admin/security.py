@@ -1,7 +1,9 @@
 """Server-side sessions, CSRF, RBAC, step-up, client IP and client-cert helpers."""
 import functools
 import hmac
+import json
 import re
+import time
 from urllib.parse import unquote, urlsplit
 
 from flask import abort, current_app, g, redirect, request, url_for
@@ -22,6 +24,11 @@ SESSION_LIMITS = {"session_idle_minutes": (5, 480, "minutes"),
 ROLES = ("viewer", "operator", "admin")
 ROLE_RANK = {r: i for i, r in enumerate(ROLES)}
 PENDING_MFA_MAX_MINUTES = 10
+# A POST bounced to step-up is kept (sealed) in its session and sent again once the admin has
+# confirmed their identity, for at most this long; larger forms and file uploads are not kept.
+RESUME_TTL_SECONDS = 600
+RESUME_MAX_BYTES = 256 * 1024
+RESUME_ID_RE = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
 def cfg():
@@ -295,20 +302,83 @@ def has_role(min_role):
 def stepup_required(view):
     """Require password + MFA re-verification within stepup_minutes.
 
-    GET requests are redirected to the step-up page and come back; POSTs whose
-    step-up has lapsed are bounced to step-up and must be resubmitted.
+    GET requests are redirected to the step-up page and come back. A POST whose step-up has
+    lapsed is kept in the session (keep_for_resume) and sent again by the browser once the
+    re-authentication succeeds (auth.resume), so the admin does not have to submit it twice;
+    one that cannot be kept (a file upload, a fetch() call) must be submitted again.
     """
     @functools.wraps(view)
     def wrapped(*a, **kw):
         if not g.session.get("stepup_ok"):
+            args = {}
             if request.method == "GET":
-                nxt = request.full_path if request.query_string else request.path
+                args["next"] = request.full_path if request.query_string else request.path
             else:
-                flash("Confirm your identity, then submit the form again.", "info")
-                nxt = _stepup_return()
-            return redirect(url_for("auth.stepup", next=nxt) if nxt else url_for("auth.stepup"))
+                args["next"] = _stepup_return()
+                args["resume"] = keep_for_resume()
+                if not args["resume"]:
+                    flash("Confirm your identity, then submit the form again.", "info")
+            return redirect(url_for("auth.stepup", **{k: v for k, v in args.items() if v}))
         return view(*a, **kw)
     return wrapped
+
+
+def _resume_aad(session_id):
+    return b"radius-admin stepup-resume v1 session=%d" % session_id
+
+
+def keep_for_resume():
+    """Seal the current POST (its address and fields, without the CSRF token, which is renewed)
+    into the session so it can be sent again after step-up. Returns the id the step-up must
+    present to send it, or None when the request cannot be replayed: a file upload, a fetch()
+    call asking for JSON, an address that is not a safe local path, or a form over
+    RESUME_MAX_BYTES. One slot per session: a newer bounced POST replaces an older one."""
+    if request.files or request.headers.get("Accept", "").startswith("application/json"):
+        return None
+    path = safe_next(request.full_path if request.query_string else request.path)
+    if not path:
+        return None
+    rid = random_token(24)
+    doc = json.dumps({"id": rid, "path": path, "at": int(time.time()),
+                      "fields": [[k, v] for k, v in request.form.items(multi=True) if k != "csrf_token"]},
+                     separators=(",", ":")).encode()
+    if len(doc) > RESUME_MAX_BYTES:
+        return None
+    blob = current_app.config["RA_DATA_KEY"].encrypt(doc, _resume_aad(g.session["id"]))
+    # optional: before sql/106 is loaded (during an upgrade) the POST is simply not kept
+    kept = db.query_one_optional("UPDATE ui.session SET resume_post=%s WHERE id=%s RETURNING id",
+                                 (blob, g.session["id"]))
+    return rid if kept else None
+
+
+def valid_resume_id(value):
+    return value if isinstance(value, str) and RESUME_ID_RE.fullmatch(value) else None
+
+
+def take_resume(rid):
+    """The POST kept for step-up `rid` as {"path", "fields"}, removed from the session. None when
+    there is none, it was kept for another step-up (a newer one replaced it; it stays), it is
+    older than RESUME_TTL_SECONDS or it does not open with this session's key (both dropped)."""
+    if not valid_resume_id(rid):
+        return None
+    row = db.query_one_optional("SELECT resume_post FROM ui.session WHERE id=%s", (g.session["id"],))
+    if not row or row["resume_post"] is None:
+        return None
+    try:
+        doc = json.loads(current_app.config["RA_DATA_KEY"].decrypt(row["resume_post"],
+                                                                   _resume_aad(g.session["id"])))
+    except Exception:
+        doc = None
+    if doc is not None and not constant_time_eq(str(doc.get("id", "")), rid):
+        return None
+    db.execute("UPDATE ui.session SET resume_post=NULL WHERE id=%s", (g.session["id"],))
+    if doc is None or not (0 <= time.time() - doc.get("at", 0) <= RESUME_TTL_SECONDS):
+        return None
+    path = safe_next(doc.get("path"))
+    fields = doc.get("fields")
+    if not path or not isinstance(fields, list):
+        return None
+    return {"path": path, "fields": [(str(k), str(v)) for k, v in fields]}
 
 
 def _answers_get(path):

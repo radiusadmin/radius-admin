@@ -212,7 +212,8 @@ ui.password_history(id serial PK, user_id int REFERENCES ui.admin_user ON DELETE
 ui.session(id serial PK, token_sha256 text UNIQUE NOT NULL, user_id int REFERENCES ui.admin_user ON DELETE CASCADE,
   created_at timestamptz NOT NULL DEFAULT now(), last_seen_at timestamptz NOT NULL DEFAULT now(),
   mfa_ok boolean NOT NULL DEFAULT false, stepup_at timestamptz, csrf_token text NOT NULL,
-  ip inet, user_agent text)
+  ip inet, user_agent text,
+  resume_post bytea)          -- sql/106: the POST bounced to step-up, sealed (section 4)
 ui.login_attempt(id bigserial PK, ip inet, username text, success boolean, at timestamptz default now())
 ui.radius_client(
   id serial PK, name text UNIQUE NOT NULL CHECK (name ~ '^[A-Za-z0-9._-]{1,63}$'),
@@ -473,9 +474,20 @@ No Flask sessions/itsdangerous; own server-side sessions (§3.2).
 - CSRF token per session on every POST (hidden field) + Origin/Referer same-host check.
 - Step-up re-auth (password + MFA) within `stepup_minutes` for: apply, rollback,
   custom policy edit, settings, UI admin management, revealing a secret, MFA reset.
-  A GET whose step-up lapsed returns to itself after the re-authentication; a POST is not
-  replayed (the admin submits again) and returns to the form's `return_to`, else the page it was
-  sent from (Referer naming this host), else its own path; each only when it passes `safe_next`
+  A GET whose step-up lapsed returns to itself after the re-authentication. A POST whose step-up
+  lapsed continues after it, so the admin presses the button once: `stepup_required` seals the
+  request (its path and fields, without the CSRF token) into `ui.session.resume_post` (AES-256-GCM,
+  data key, AAD bound to the session id; one slot per session, a newer bounce replaces it) and sends
+  the browser to `/stepup?next=…&resume=<id>`. Only a successful step-up that presents that id
+  (the local form's hidden `resume`, or `/saml/login?stepup=1&resume=<id>`, whose `next_path`
+  becomes the resume page) leads to `GET /stepup/resume?id=<id>&next=…`; that page needs a current
+  step-up, takes the kept POST out of the session (at most 10 minutes old) and renders it as a form
+  with the session's new CSRF token, which `app.js` submits at once (a Continue button without JS).
+  The action then runs its normal role, CSRF and step-up checks. A plain step-up (no id, or another
+  one) never sends a kept POST, so an abandoned one cannot fire later. Not kept, and submitted
+  again by the admin as before: file uploads, `fetch()` calls asking for JSON, forms over 256 KiB.
+  Either way the step-up page returns (when nothing is sent) to the form's `return_to`, else the
+  page it was sent from (Referer naming this host), else its own path; each only when it passes `safe_next`
   and is a page that answers GET (never a POST-only address, which would end in 405: a POST result
   shown in place, such as the Duo check at `/integrations/duo/test`, is not a page), else the
   dashboard. Every form on the Duo page carries `return_to=/integrations/duo` (`m.csrf(return_to)`).

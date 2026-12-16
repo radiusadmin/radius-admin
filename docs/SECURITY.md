@@ -37,7 +37,7 @@ record them in the SSP.
 | — verified | FreeRADIUS rlm_pap | `PKCS5_PBKDF2_HMAC` | OpenSSL FIPS provider |
 | Session tokens, CSRF tokens, salts, TOTP secrets, generated RADIUS secrets | app | `ssl.RAND_bytes` (DRBG) | OpenSSL FIPS provider |
 | Data key (`data.key`, 256-bit) | install.sh | `openssl rand 32` | OpenSSL FIPS provider |
-| TOTP secret encryption at rest (AES-256-GCM, 96-bit nonce); likewise RADIUS client shared secrets and the app's copies of applied files | app | `python3-cryptography` (apt, links system libcrypto) | OpenSSL FIPS provider |
+| TOTP secret encryption at rest (AES-256-GCM, 96-bit nonce); likewise RADIUS client shared secrets, the app's copies of applied files and a form kept across step-up | app | `python3-cryptography` (apt, links system libcrypto) | OpenSSL FIPS provider |
 | TOTP (RFC 6238, HMAC-SHA1) | app | `hmac` → libcrypto | OpenSSL FIPS provider (HMAC-SHA1 is approved) |
 | Session token storage (SHA-256), audit hash chain (SHA-256) | app | `hashlib` | OpenSSL FIPS provider |
 | EAP-TLS (TLS 1.2, FIPS cipher list) | FreeRADIUS rlm_eap_tls | libssl | OpenSSL FIPS provider |
@@ -715,6 +715,25 @@ exception 8).
 - Local users never reach the domain controller (`MS-CHAP-Use-NTLM-Auth := No` with their NT
   hash); unknown names are rejected by the directory search before any password check. The
   bench proves both with a stand-in ntlm_auth that records every call.
+
+## Actions that continue after step-up (SPEC section 4)
+
+When an admin presses a button whose step-up has lapsed (Apply, a Settings save, a Duo change…),
+the request is kept so it runs after the re-authentication without being submitted twice.
+
+* **Stored sealed, briefly.** The form fields (which may hold a secret the admin typed, such as
+  an SMTP password or a shared secret) are sealed with the data key (AES-256-GCM, bound to the
+  session id) in the session's own row, `ui.session.resume_post`, never in a cookie or URL. One
+  slot per session; it is cleared when sent, after 10 minutes, and with the session (logout,
+  expiry, disable).
+* **Nothing is skipped.** The resume page needs a current step-up and only renders the kept form
+  with the session's new CSRF token; the browser submits it like any other POST, so role, CSRF,
+  Origin and step-up are checked again and the action is audited as usual.
+* **Only its own step-up sends it.** The kept form carries a random id; only the step-up started
+  for that id (local form or single sign-on with ForceAuthn) leads to it. A step-up started
+  anywhere else, or after the admin walked away from the prompt, never sends it.
+* **Not kept:** file uploads, `fetch()` calls and forms over 256 KiB. The admin submits those again
+  after confirming, as before.
 
 ## Certificates managed in the portal (SPEC section 30)
 
