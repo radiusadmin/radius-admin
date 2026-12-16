@@ -74,6 +74,26 @@ def test_bulk_action_answers_json_for_the_page_script(app, browser, superconn, l
     assert q(superconn, "SELECT count(*) FROM ui.coa_request")[0][0] == 3
 
 
+def test_page_script_posts_to_the_form_address(app, browser, superconn, logged_in):
+    """The action forms carry a control named "action" (a hidden field in each row, the buttons
+    of the bulk bar). In a browser that control hides the form's own `action` property, so
+    fetch(form.action) posted to "/sessions/[object HTMLInputElement]" and every action from the
+    Sessions page failed with "The action could not be sent". The script must read the address
+    with getAttribute("action")."""
+    import os
+    sids = _three(superconn)
+    logged_in("operator")
+    html = browser.text(browser.get("/sessions/"))
+    forms = re.findall(r"<form\b[^>]*\bdata-coa\b[^>]*>.*?</form>", html, re.S)
+    assert len(forms) >= 1 + len(sids)                                  # the bulk bar and each row
+    for f in forms:
+        assert 'action="/sessions/coa"' in f and 'name="action"' in f   # the shadowing control
+    js = open(os.path.join(os.path.dirname(__file__), "..", "radius_admin", "static", "app.js"),
+              encoding="utf-8").read()
+    assert 'fetch(form.getAttribute("action")' in js
+    assert not re.findall(r"\.action\b", js), "read form addresses with getAttribute(\"action\")"
+
+
 def test_bulk_action_input_is_checked(app, browser, superconn, logged_in):
     sids = _three(superconn)
     logged_in("operator")

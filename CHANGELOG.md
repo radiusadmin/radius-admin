@@ -54,6 +54,9 @@ release, so previews sort after it.
   license page's history keeps earlier answers. Audit entries are now named `license.*`.
 
 ### Fixed
+- **Session actions work again from the Sessions page.** Re-authenticate, Bounce port and
+  Disconnect, for one session or several, failed with "The action could not be sent" since
+  0.2.3: the page sent them to a wrong address.
 - **Certificates signed with RSA-PSS are accepted.** Apply refused a server certificate whose CA
   signs with RSASSA-PSS (for example AD CS with the alternate signature algorithm on) with
   "signature algorithm rsassaPss is not allowed", although it was signed with SHA-256. The
