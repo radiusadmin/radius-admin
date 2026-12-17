@@ -11,10 +11,10 @@
   <a class="btn btn-primary" href="{{ url_for('setup.index') }}">Open the setup checklist</a>
 </section>
 {% endif %}
-{% if licence_notice[0] %}
-<section class="panel licence-strip" aria-label="Licence">
-  <p>{{ licence_notice[0] }} <a href="{{ url_for('licence.index') }}">Open the Licence page</a></p>
-  {{ m.post_button(url_for('licence.hide_notice'), 'Hide for 30 days', 'btn btn-quiet btn-small', fields={'key': licence_notice[1]}) }}
+{% if license_notice[0] %}
+<section class="panel license-strip" aria-label="License">
+  <p>{{ license_notice[0] }} <a href="{{ url_for('license.index') }}">Open the License page</a></p>
+  {{ m.post_button(url_for('license.hide_notice'), 'Hide for 30 days', 'btn btn-quiet btn-small', fields={'key': license_notice[1]}) }}
 </section>
 {% endif %}
 

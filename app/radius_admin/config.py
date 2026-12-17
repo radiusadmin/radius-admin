@@ -46,6 +46,9 @@ DEFAULTS = {
     "update_api": "https://api.github.com",
     "update_dir": "/var/lib/radius-admin/updates",
     "build_file": "/opt/radius-admin/BUILD.json",
+    # the public key releases are signed with (the installer copies it here); it also signs the
+    # integrations and profiles catalogs (SPEC sections 29.1 and 32)
+    "update_pubkey": "/usr/local/share/radius-admin/update-signing.pem",
     # Second-factor providers (SPEC section 29): downloads and uploads of provider builds
     # (read by the root helper), and the signed catalog this release ships
     "integration_dir": "/var/lib/radius-admin/integrations",

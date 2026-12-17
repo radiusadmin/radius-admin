@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}Import a profiles catalog{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Import a profiles catalog</h1>
+<p class="lede">For a server that cannot reach GitHub: the signed catalog published by the project (<span class="mono">vendor-profiles-catalog.json</span> and <span class="mono">vendor-profiles-catalog.json.sig</span> from the <span class="mono">profiles-catalog</span> release). Its signature is checked with this server's update key; you review it before anything changes.</p></div></header>
+{% if error %}<p class="flash flash-error" role="alert">{{ error }}</p>{% endif %}
+{% if errors %}<div class="flash flash-error" role="alert">{% for e in errors %}<p>{{ e }}</p>{% endfor %}</div>{% endif %}
+<section class="panel narrow">
+<form method="post" class="stack" enctype="multipart/form-data">
+  {{ m.csrf() }}
+  <label for="catalog">Catalog file</label>
+  <input id="catalog" name="catalog" type="file" accept=".json,application/json">
+  <label for="signature">Signature file</label>
+  <input id="signature" name="signature" type="file" accept=".sig">
+  <p class="small muted">Up to 512 KiB. A catalog that is not newer than the one this server has changes nothing.</p>
+  {% if need_stepup %}
+  <fieldset class="stepup-inline"><legend>Confirm it's you</legend>
+    {% with pfx = 'stepup_' %}{% include "auth/_stepup_fields.html" %}{% endwith %}
+  </fieldset>
+  {% endif %}
+  <div class="actions"><button type="submit" class="btn btn-primary">Import catalog</button>
+  <a class="btn btn-quiet" href="{{ url_for('profiles.catalog_review') }}">Cancel</a></div>
+</form>
+</section>
+{% endblock %}

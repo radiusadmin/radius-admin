@@ -663,6 +663,43 @@ def mab_cases(prefix):
     record("MAC-shaped user without NAS-Port-Type=Ethernet is not MAB -> Reject", code == "reject", out[-400:])
     code, out = radclient(prefix, SW_IN, eth + ['User-Name = "aabbcc0000011"', 'User-Password = "x"'])
     record("13-hex-digit user name is not MAB -> Reject", code == "reject", out[-400:])
+    mab_lock_cases(prefix, eth)
+
+
+def mab_lock_cases(prefix, eth):
+    """SPEC section 34: a device locked to a switch port is accepted only there."""
+    psql("INSERT INTO mab_device (mac, vlan, description) VALUES ('AA-BB-CC-00-00-05', 160, 'locked printer');"
+         "INSERT INTO mab_device_lock (device_id, nas, port) SELECT id, '%s', 'Gi1/0/7' FROM mab_device"
+         " WHERE mac='AA-BB-CC-00-00-05'" % SW_IN[0])
+    dev = ['User-Name = "aabbcc000005"', 'User-Password = "aabbcc000005"', 'Calling-Station-Id = "AA-BB-CC-00-00-05"']
+    code, out = radclient(prefix, SW_IN, eth + dev)
+    record("MAB LOCK: device on its locked port (case ignored) -> Accept VLAN 160",
+           code == "accept" and 'Tunnel-Private-Group-Id:0 = "160"' in out, out[-400:])
+    other = [a for a in eth if not a.startswith("NAS-Port-Id")]
+    def last_reason():
+        return psql("SELECT reason FROM radpostauth WHERE authmethod='mab' AND callingstationid='AA-BB-CC-00-00-05'"
+                    " ORDER BY id DESC LIMIT 1")
+    code, out = radclient(prefix, SW_IN, other + ['NAS-Port-Id = "gi1/0/8"'] + dev)
+    reason = last_reason()
+    seen = psql("SELECT attempts||'|'||host(nas_ip)||'|'||nas_port_id FROM mab_lock_violation v"
+                " JOIN mab_device d ON d.id = v.device_id WHERE d.mac='AA-BB-CC-00-00-05'")
+    queued = psql("SELECT count(*) FROM mab_pending WHERE mac='AA-BB-CC-00-00-05'")
+    record("MAB LOCK: same switch, other port -> Reject, reason logged, attempt recorded, not queued",
+           code == "reject" and "locked to other switch ports" in reason
+           and seen == "1|%s|gi1/0/8" % SW_IN[0] and queued == "0", "%s %r %r %r" % (code, reason, seen, queued))
+    code, out = radclient(prefix, SW_IN, other + dev)
+    record("MAB LOCK: no NAS-Port-Id -> Reject (fail closed)",
+           code == "reject" and "locked to other switch ports" in last_reason(), out[-400:])
+    code, out = radclient(prefix, SW_IN, ['NAS-IP-Address = 198.51.100.99'] + eth[1:] + dev)
+    record("MAB LOCK: same port name from another switch address -> Reject",
+           code == "reject" and "locked to other switch ports" in last_reason(), out[-400:])
+    before = tables_fingerprint()
+    for pl in ("Gi1/0/7' OR '1'='1", "Gi1/0/7\\047 OR 1=1 --", "x'); DELETE FROM mab_device_lock; --"):
+        code, out = radclient(prefix, SW_IN, other + ['NAS-Port-Id = "%s"' % pl] + dev)
+        locks = psql("SELECT count(*) FROM mab_device_lock")
+        record("INJECTION in NAS-Port-Id %r for a locked MAB device -> Reject, tables intact" % pl,
+               code == "reject" and tables_fingerprint() == before and locks == "1", "%s locks=%s" % (code, locks))
+    psql("DELETE FROM mab_device WHERE mac='AA-BB-CC-00-00-05'")
 
 
 def log_tail_since(logname, mark):
@@ -1172,7 +1209,7 @@ def db_down_cases(eapol_test, bench, prefix):
 SLAPD_URL = "ldaps://127.0.0.1:636/"
 
 
-def restart_slapd(bench, extra=()):
+def restart_slapd(bench, extra=(), urls=SLAPD_URL):
     """slapd with the bench config plus `extra` lines after TLSProtocolMin (as a daemon)."""
     conf = os.path.join(bench, "slapd", "slapd.conf")
     base = conf + ".base"
@@ -1191,7 +1228,7 @@ def restart_slapd(bench, extra=()):
         if sh(["pgrep", "-f", "slapd -f %s/slapd" % bench]).returncode != 0:
             break
         time.sleep(0.1)
-    subprocess.run(["slapd", "-f", conf, "-h", SLAPD_URL], check=True)
+    subprocess.run(["slapd", "-f", conf, "-h", urls], check=True)
     for _ in range(50):
         if ":636 " in sh(["ss", "-Hltn"]).stdout:
             return
@@ -1268,6 +1305,103 @@ def ldap_tls_cases(prefix, bench, raddb):
         os.chown(ldap, st.st_uid, st.st_gid)
         os.chmod(ldap, st.st_mode & 0o7777)
         restart_slapd(bench)
+
+
+# ----------------------------------------------------------------------------- directory
+BIND_DN = "CN=RADIUS LDAP Bind,OU=Service Accounts,DC=example,DC=net"
+QUOTE_PW = "Test-Bind'Pw with quote-1"     # the portal writes it as 'Test-Bind\'Pw ...'
+# plain-LDAP port of the bench slapd for StartTLS: not 389, where a runner's own slapd (the
+# Ubuntu package starts one) may already listen
+STARTTLS_PORT = 3389
+
+
+def helper_module():
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    path = os.path.join(HERE, "..", "..", "helper", "radius-admin-helper")
+    loader = SourceFileLoader("radius_admin_helper", path)
+    mod = module_from_spec(spec_from_loader("radius_admin_helper", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def set_bind_password(bench, pw):
+    """The bind account's password in the emulated directory (as its rootdn)."""
+    ldif = "dn: %s\nchangetype: modify\nreplace: userPassword\nuserPassword: %s\n" % (BIND_DN, pw)
+    r = subprocess.run(["ldapmodify", "-x", "-H", "ldaps://dc01.example.net:636", "-D", "cn=admin,dc=example,dc=net",
+                        "-w", BIND_PW], input=ldif, capture_output=True, text=True,
+                       env=dict(os.environ, LDAPTLS_CACERT=os.path.join(bench, "pki", "ca.pem"),
+                                LDAPTLS_REQCERT="demand"))
+    if r.returncode != 0:
+        raise RuntimeError("ldapmodify: %s" % (r.stdout + r.stderr))
+
+
+def directory_cases(eapol_test, bench, prefix, raddb):
+    """The directory connection as the portal writes it (SPEC section 33): the helper's rewrite of
+    mods-available/ldap with StartTLS on port 3389 (slapd refuses binds without TLS), a first server
+    that is down (rlm_ldap moves on to the second), and a bind password with a quote. FreeRADIUS
+    must start, bind and look up groups; the helper's own login test must agree."""
+    h = helper_module()
+    ldap = os.path.join(raddb, "mods-available", "ldap")
+    with open(ldap) as fh:
+        orig = fh.read()
+    st = os.stat(ldap)
+    cl = h.ConfLines(orig)
+    main_ = cl.section("ldap")
+    d = h.check_directory_doc({
+        "format": 1, "enabled": True, "transport": "starttls",
+        "servers": [{"host": "127.0.0.1", "port": 1}, {"host": "dc01.example.net", "port": STARTTLS_PORT}],
+        "identity": BIND_DN, "password": QUOTE_PW, "base_dn": cl.value(main_, "base_dn"),
+        "ca": {"mode": "keep"}, "net_timeout": 2, "res_timeout": 10})
+    rad = None
+    try:
+        set_bind_password(bench, QUOTE_PW)
+        # "security tls=1": binds and searches only over TLS, so a missing StartTLS fails
+        try:
+            restart_slapd(bench, ["security tls=1"], urls=SLAPD_URL + " ldap://127.0.0.1:%d/" % STARTTLS_PORT)
+        except (subprocess.CalledProcessError, RuntimeError) as e:
+            record("DIRECTORY (portal): slapd with a StartTLS listener on %d starts" % STARTTLS_PORT, False, str(e))
+            return
+        with open(ldap, "w") as fh:
+            fh.write(h.render_ldap(orig, d, "/etc/ssl/certs"))
+        os.chown(ldap, st.st_uid, st.st_gid)
+        os.chmod(ldap, st.st_mode & 0o7777)
+        r = sh([os.path.join(prefix, "sbin", "radiusd"), "-XC", "-d", raddb])
+        record("DIRECTORY (portal): rewritten mods-available/ldap passes radiusd -XC",
+               "Configuration appears to be OK" in r.stdout + r.stderr, (r.stdout + r.stderr)[-600:])
+        # the helper's login test against the real directory, with the system ldapwhoami
+        work = tempfile.mkdtemp(prefix="dir-test-", dir=bench)
+        cfg = {"ldapwhoami_bundled": os.path.join(prefix, "libexec", "ra-ldapwhoami"),
+               "ldapwhoami": "/usr/bin/ldapwhoami", "work_dir": work, "raddb": raddb,
+               "ldap_system_ca_dir": "/etc/ssl/certs"}
+        with open(ldap) as fh:
+            res = h.ldap_bind_test(cfg, d, fh.read())
+        ok, why = h.ldap_verdict(res)
+        record("DIRECTORY (portal): helper login test over StartTLS, first server down, quoted password",
+               ok and [x["ok"] for x in res] == [False, True], why)
+        bad = h.ldap_bind_test(cfg, dict(d, password="Wrong-Bind-Pw-1"), h.render_ldap(orig, d, "/etc/ssl/certs"))
+        record("DIRECTORY (portal): helper login test with a wrong password -> refused (no apply)",
+               not h.ldap_verdict(bad)[0] and bad[1]["badcred"], h.ldap_verdict(bad)[1])
+        logname = os.path.join(bench, "radiusd-directory.log")
+        rad = start_radiusd(prefix, raddb, logname)
+        if eapol_test:
+            code, out = eapol(eapol_test, bench, SW_IN, "TLS", cert="pc1", extra=["61:d:15"])
+            record("DIRECTORY (portal): EAP-TLS pc1 -> VLAN 500 via StartTLS on the second server",
+                   code == "accept" and vlan_of(out) == "500", code)
+        set_admin_directory(True)
+        code, out = radclient(prefix, SW_IN, ['NAS-IP-Address = %s' % SW_IN[0], 'Service-Type = Login-User',
+                                              'User-Name = "netadmin"', 'User-Password = "%s"' % DIR_PW])
+        record("DIRECTORY (portal): directory account netadmin (ldap_user, same servers) -> Accept",
+               code == "accept", out[-400:])
+        set_admin_directory(False)
+    finally:
+        stop(rad)
+        with open(ldap, "w") as fh:
+            fh.write(orig)
+        os.chown(ldap, st.st_uid, st.st_gid)
+        os.chmod(ldap, st.st_mode & 0o7777)
+        restart_slapd(bench)
+        set_bind_password(bench, BIND_PW)
 
 
 # ----------------------------------------------------------------------------- RadSec
@@ -1538,6 +1672,17 @@ def main():
         traverse_ok(a.prefix, raddb)
         r = sh([os.path.join(a.prefix, "sbin", "radiusd"), "-XC", "-d", raddb])
         record("radiusd -XC", "Configuration appears to be OK" in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+        # every example on the custom policy help page loads (then the bench policy again)
+        policy = os.path.join(raddb, "policy.d", "radius-admin")
+        os.replace(policy, policy + ".bench")
+        try:
+            subprocess.run([sys.executable, os.path.join(HERE, "render.py"), "--help-recipes", policy], check=True)
+            os.chmod(policy, os.stat(policy + ".bench").st_mode & 0o777)
+            r = sh([os.path.join(a.prefix, "sbin", "radiusd"), "-XC", "-d", raddb])
+            record("HELP: the custom policy examples of the help page load (radiusd -XC)",
+                   "Configuration appears to be OK" in r.stdout + r.stderr, (r.stdout + r.stderr)[-800:])
+        finally:
+            os.replace(policy + ".bench", policy)
         logname = os.path.join(bench, "radiusd-base.log")
         rad = start_radiusd(a.prefix, raddb, logname)
         with open(logname) as fh:
@@ -1571,6 +1716,7 @@ def main():
         stop(rad)
         rad = None
         ldap_tls_cases(a.prefix, bench, raddb)
+        directory_cases(a.eapol_test, bench, a.prefix, raddb)
         sql_args_audit(os.path.join(bench, "radiusd-base.log"))
         postauth_checks()
     finally:

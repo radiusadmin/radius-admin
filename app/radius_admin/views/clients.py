@@ -31,7 +31,9 @@ def _vendor_ctx():
         except vendors.ProfileError:
             return None
     return {"vendor_choices": vendors.choices(cat), "default_profile": vendors.resolve(None, default_id, cat),
-            "vendor_profile": vendor_profile}
+            "vendor_profile": vendor_profile,
+            # the form keeps a withdrawn profile in the list for a client that already uses it
+            "vendor_choices_for": lambda keep: vendors.choices(cat, keep=keep)}
 
 
 def _radsec_settings():
@@ -107,8 +109,12 @@ def _parse_form(existing=None):
         "vendor_profile": form_str("vendor_profile", maxlen=32) or None,
         "coa_port": form_str("coa_port", maxlen=5) or None,
     }
-    if data["vendor_profile"] is not None and data["vendor_profile"] not in vendors.catalog():
-        errors["vendor_profile"] = "Choose a device profile from the list."
+    if data["vendor_profile"] is not None:
+        cat = vendors.catalog()
+        # a profile the signed catalog withdrew stays only on clients that already use it
+        if data["vendor_profile"] not in cat or (data["vendor_profile"] in cat.withdrawn and data["vendor_profile"]
+                                                 != (existing or {}).get("vendor_profile")):
+            errors["vendor_profile"] = "Choose a device profile from the list."
     if data["coa_port"] is not None:
         if data["coa_port"].isascii() and data["coa_port"].isdigit() and 1 <= int(data["coa_port"]) <= 65535:
             data["coa_port"] = int(data["coa_port"])

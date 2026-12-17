@@ -2,7 +2,7 @@
 
 Thank you for helping. Bug reports, fixes, vendor profiles and documentation are all welcome.
 
-## Licence and the CLA
+## License and the CLA
 
 radius-admin is source available under the Business Source License 1.1 ([LICENSE](LICENSE);
 plain-language summary in [LICENSING.md](LICENSING.md)). Each version becomes available under
@@ -11,8 +11,8 @@ Versions up to 0.2.5 are under the GNU AGPL. Copyright is held by Collin Linde.
 
 Before a contribution can be merged, its author must accept the
 [Contributor License Agreement](CLA.md). You keep the copyright in your work; the CLA lets the
-project offer its code under other terms as well (for example a commercial licence), while
-everything that is merged is also published under the project's public licence and becomes
+project offer its code under other terms as well (for example a commercial license), while
+everything that is merged is also published under the project's public license and becomes
 open source on the Change Date. To accept it,
 tick the box in the pull request template and include this sentence in the pull request:
 

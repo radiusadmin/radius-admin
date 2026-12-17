@@ -176,6 +176,15 @@ def test_sso_off_means_no_endpoints(app, browser, superconn):
     assert "Sign in with single sign-on" not in browser.text(browser.get("/login"))
 
 
+def test_sso_login_asks_to_select_account(app, idp):
+    """Sign-in shows the identity provider's account picker; step-up keeps the signed-in account."""
+    b = Browser(app)
+    loc = start(b)
+    assert parse_qs(urlparse(loc).query).get("prompt") == ["select_account"]
+    resp, req = answer(idp, loc)
+    assert post_acs(b, resp).status_code == 200
+
+
 # ------------------------------------------------------------------ step-up and account
 def test_sso_stepup_uses_force_authn(app, idp, superconn):
     b = Browser(app)
@@ -184,6 +193,7 @@ def test_sso_stepup_uses_force_authn(app, idp, superconn):
     r = b.get("/stepup?next=/settings/sso")
     assert r.status_code == 302 and "/saml/login?stepup=1" in r.headers["Location"]
     loc = start(b, stepup=True, nxt="/settings/sso")
+    assert "prompt" not in parse_qs(urlparse(loc).query)
     resp, req = answer(idp, loc, groups=("g-adm",))
     assert req.message.force_authn == "true"
     r = post_acs(b, resp)
@@ -194,6 +204,43 @@ def test_sso_stepup_uses_force_authn(app, idp, superconn):
     q(superconn, "UPDATE ui.session SET stepup_at = now() - interval '1 day'")
     resp, _ = answer(idp, start(b, stepup=True), name_id="mallory@example.net", groups=("g-adm",))
     assert post_acs(b, resp).status_code == 401
+
+
+def test_sso_stepup_sends_the_bounced_action_again(app, idp, superconn):
+    """Apply pressed with a lapsed step-up: after the identity provider confirms the user, the
+    way back goes through the resume page, which sends Apply again (SPEC section 4)."""
+    import re
+    b = Browser(app)
+    sso_login(b, idp, groups=("g-adm",))
+    q(superconn, "UPDATE ui.session SET stepup_at = now() - interval '1 day'")
+    r = b.post("/apply/apply", {"expected": ""}, csrf_page="/apply/")
+    rid = parse_qs(urlparse(r.headers["Location"]).query)["resume"][0]
+    r = b.get(r.headers["Location"])
+    assert r.status_code == 302 and "resume=" + rid in r.headers["Location"]
+    r = b.get(r.headers["Location"])                          # /saml/login?stepup=1&...&resume=
+    resp, _ = answer(idp, r.headers["Location"], groups=("g-adm",))
+    r = post_acs(b, resp)
+    m = re.search(r'content="0;url=(/stepup/resume\?id=%s[^"]*)"' % rid, b.text(r))
+    assert r.status_code == 200 and m, b.text(r)
+    r = b.get(m.group(1).replace("&amp;", "&"))
+    assert r.status_code == 200 and 'action="/apply/apply" data-resume' in b.text(r)
+
+
+def test_sso_sign_in_after_expiry_sends_the_form_again(app, idp, superconn):
+    """A form sent just after the session expired continues after signing in with SSO again."""
+    import re
+    b = Browser(app)
+    sso_login(b, idp, groups=("g-adm",))
+    csrf = b.csrf_from("/apply/")
+    q(superconn, "UPDATE ui.session SET last_seen_at = now() - interval '1 day'")
+    r = b.post("/apply/apply", {"expected": ""}, csrf=csrf)
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+    resp, _ = answer(idp, start(b, stepup=False), groups=("g-adm",))
+    r = post_acs(b, resp)
+    m = re.search(r'content="0;url=(/stepup/resume\?id=[^"]*)"', b.text(r))
+    assert r.status_code == 200 and m, b.text(r)
+    r = b.get(m.group(1).replace("&amp;", "&"))
+    assert r.status_code == 200 and 'action="/apply/apply" data-resume' in b.text(r)
 
 
 def test_sso_user_has_no_password_or_mfa_pages(app, idp):

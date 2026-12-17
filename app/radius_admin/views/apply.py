@@ -4,7 +4,7 @@ import re
 
 from flask import Blueprint, redirect, render_template, request, url_for
 
-from .. import certs as certmod, db, services
+from .. import certs as certmod, db, directory as dirmod, services
 from ..crypto import sha256_hex
 from ..flashing import flash
 from ..security import login_required, role_required, stepup_required
@@ -80,6 +80,12 @@ def index():
         if old_c is not None or new_c is not None:
             # certificates: what changes, never the private keys (only their fingerprints)
             diffs["certificates"] = _diff(certmod.summary(old_c), certmod.summary(new_c), "certificates")
+        old_d, new_d = applied["providers"].get("directory"), providers.get("directory")
+        if old_d is not None or new_d is not None:
+            # the directory connection: never the bind password
+            diffs["directory"] = _diff(dirmod.summary(old_d), dirmod.summary(new_d), "directory")
+            if old_d != new_d and not diffs["directory"] and dirmod.password_changed(old_d, new_d):
+                diffs["directory"] = [("ctx", "(only the bind password changed)")]
         old_duo, new_duo = applied["providers"].get("provider-duo"), providers.get("provider-duo")
         if old_duo is not None or new_duo is not None:
             diffs["provider-duo"] = _diff(_mask_duo(old_duo), _mask_duo(new_duo), "authproxy.cfg")
@@ -158,7 +164,7 @@ def rollback():
         flash("Choose a valid backup.", "error")
         return redirect(url_for("apply.index"))
     # a backup can carry a Duo configuration that radius-admin applied earlier
-    duo_known = "provider-duo" in read_applied()["providers"] or "certificates" in read_applied()["providers"] \
+    duo_known = any(n in read_applied()["providers"] for n in ("provider-duo", "certificates", "directory")) \
         or bool(db.query_one("SELECT 1 AS x FROM ui.mfa_provider WHERE type = 'duo'"))
     resp = _call("rollback", duo_change=duo_known, backup_id=backup_id)
     ok = bool(resp.get("ok"))

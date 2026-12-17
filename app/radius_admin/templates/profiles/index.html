@@ -1,19 +1,43 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m %}
 {% block title %}Device profiles{% endblock %}
+{% block head %}{% if catalog and catalog.checking == 'running' %}{{ m.noscript_refresh(5) }}{% endif %}{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Device profiles</h1>
 <p class="lede">What this server sends to each kind of device (VLAN, full admin rights, roles), the session actions it offers and how it names ports. A client uses the profile chosen on its edit page, else the default (Settings → Devices).</p></div>
 {% if has_role('admin') %}<div class="head-actions"><a class="btn btn-primary" href="{{ url_for('profiles.new') }}">New profile</a>
 <a class="btn btn-quiet" href="{{ url_for('profiles.import_profile') }}">Import JSON</a></div>{% endif %}
 </header>
+{% if catalog %}
+<section class="panel catalog-panel" aria-labelledby="catalog-h">
+  <h2 id="catalog-h">Profile updates</h2>
+  {% if catalog.error %}<p class="update-error">The kept profiles catalog cannot be used: {{ catalog.error }}</p>
+  {% elif catalog.pending and catalog.actionable %}<p><span class="tag tag-warn">To review</span> Catalog {{ catalog.pending.serial }} updates {{ catalog.actionable }} built-in profile{{ '' if catalog.actionable == 1 else 's' }}. <a href="{{ url_for('profiles.catalog_review') }}">Review and accept</a></p>
+  {% elif catalog.pending %}<p>Catalog {{ catalog.pending.serial }} changes no profile on this server. <a href="{{ url_for('profiles.catalog_review') }}">Review</a></p>
+  {% else %}<p>Built-in profiles are up to date (catalog {{ catalog.in_use }}).</p>{% endif %}
+  <p class="small muted">{% if catalog.checking != 'running' %}{% if catalog.state.checked_at %}Last checked {{ catalog.state.checked_at|dt }}{% if catalog.state.check_ok is false %}: <span class="update-error">{{ catalog.state.check_error }}</span>{% endif %}.{% else %}Not checked yet.{% endif %}
+  {% endif %}The update check downloads new profiles once a day while update checks are on (Settings → Updates).</p>
+  <div class="actions">
+  {% if catalog.checking == 'running' %}
+  {{ m.live_status(url_for('profiles.catalog_status'), 'Checking for profile updates…', interval=2, limit=300,
+                   timeout='The check has not finished. Reload this page to see whether it has.', cls='small live-quiet live-silent') }}
+  {{ m.busy_button('Checking…', 'btn btn-quiet btn-small') }}
+  {% else %}
+  {{ m.post_button(url_for('profiles.catalog_check'), 'Check for profile updates', 'btn btn-quiet btn-small', busy='Checking…') }}
+  {% endif %}
+  <a class="btn btn-quiet btn-small" href="{{ url_for('profiles.catalog_import') }}">Import catalog file</a></div>
+  {% if catalog.checking == 'stalled' %}
+  <p class="small warn-text" role="status">The last check did not finish within five minutes. Try again, or look at <span class="mono">journalctl -u radius-admin-update-check</span> on the server.</p>
+  {% endif %}
+</section>
+{% endif %}
 <section class="panel flush">
 <div class="table-wrap table-wrap-fits"><table>
   <thead><tr><th scope="col">Profile</th><th scope="col">Type</th><th scope="col">Used by</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
   <tbody>{% for r in rows %}
   <tr>
     <td class="name-cell"><a href="{{ url_for('profiles.view', pid=r.p.id) }}">{{ r.p.label }}</a><span class="cell-sub mono">{{ r.p.id }}</span></td>
-    <td>{% if r.builtin %}<span class="tag tag-ok">Built-in</span>{% else %}<span class="tag tag-muted">Custom</span>{% endif %}</td>
+    <td>{% if r.builtin %}<span class="tag tag-ok">Built-in</span>{% else %}<span class="tag tag-muted">Custom</span>{% endif %}{% if r.withdrawn %} <span class="tag tag-danger">Withdrawn</span><span class="cell-sub small muted">not offered for new clients</span>{% endif %}</td>
     <td>{{ r.used }} client{{ '' if r.used == 1 else 's' }}{% if r.default %}<span class="cell-sub"><span class="tag tag-ok">Default</span></span>{% endif %}</td>
     <td class="row-actions">
       <a class="btn btn-quiet btn-small" href="{{ url_for('profiles.view', pid=r.p.id) }}">{{ 'Edit' if has_role('admin') and not r.builtin else 'View' }}</a>

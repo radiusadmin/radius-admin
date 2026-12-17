@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""Issue and keep track of radius-admin licence files (maintainer tool, SPEC section 31).
+"""Issue and keep track of radius-admin license files (maintainer tool, SPEC section 31).
 
 Runs on the maintainer's machine only. Needs python3-cryptography. Nothing here talks to the
 network except `serve`, which listens on 127.0.0.1 only.
 
-    licence-tool.py keygen                      create the signing key (once)
-    licence-tool.py issue --licensee "Example Corp" --tier 50-249 [--type commercial]
+    license-tool.py keygen                      create the signing key (once)
+    license-tool.py issue --licensee "Example Corp" --tier 50-249 [--type commercial]
                           [--starts 2026-12-01] [--expires 2027-11-30] [--scope ...] [--notes ...]
-    licence-tool.py verify FILE                 check a licence file against the public key
-    licence-tool.py list                        the register
-    licence-tool.py serve [--port 8766]         local web page to issue, renew and list licences
+    license-tool.py verify FILE                 check a license file against the public key
+    license-tool.py list                        the register
+    license-tool.py serve [--port 8766]         local web page to issue, renew and list licenses
 
-Files live in the licence home (default /root/.config/radius-admin/licence-signing, override
-with LICENCE_HOME or --home), never in the repository:
+Files live in the license home (default /root/.config/radius-admin/license-signing, override
+with LICENSE_HOME or --home; the older licence-signing folder and LICENCE_HOME are still used
+when present), never in the repository:
 
     signing-key.pem   ECDSA P-384 private key (0600). Back it up offline; losing it means a new
                       key and a release that ships the new public key.
-    public.pem        its public half; copy to app/radius_admin/licence_keys/<key id>.pem
-    register.json     every licence issued (id, licensee, dates, notes, revoked note)
+    public.pem        its public half; copy to app/radius_admin/license_keys/<key id>.pem
+    register.json     every license issued (id, licensee, dates, notes, revoked note)
     issued/<id>.json  the signed files, as sent to customers
 
-The file format is described in app/radius_admin/licence.py; tests/licence/ checks that the
+The file format is described in app/radius_admin/license.py; tests/license/ checks that the
 app accepts what this tool signs.
 """
 import argparse
@@ -41,7 +42,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 PRODUCT = "radius-admin"
-DEFAULT_HOME = "/root/.config/radius-admin/licence-signing"
+DEFAULT_HOME = "/root/.config/radius-admin/license-signing"
+# Earlier releases spelled these "licence"; the app still reads LEGACY_ID_FIELD.
+LEGACY_HOME = "/root/.config/radius-admin/licence-signing"
+LEGACY_ENV = "LICENCE_HOME"
+LEGACY_ID_FIELD = "licence_id"
 TIERS = ("50-249", "250-999", "1,000-4,999", "5,000+", "")
 TYPES = ("commercial", "exception")
 DEFAULT_SCOPE = "Unlimited servers and devices"
@@ -50,6 +55,16 @@ ID_RE = re.compile(r"RA-(\d{4})-(\d{4,})")
 
 class ToolError(Exception):
     pass
+
+
+def default_home():
+    """LICENSE_HOME, then LICENCE_HOME, then DEFAULT_HOME, or LEGACY_HOME while only that exists."""
+    for var in ("LICENSE_HOME", LEGACY_ENV):
+        if os.environ.get(var):
+            return os.environ[var]
+    if not os.path.exists(DEFAULT_HOME) and os.path.exists(LEGACY_HOME):
+        return LEGACY_HOME
+    return DEFAULT_HOME
 
 
 # ----------------------------------------------------------------- format (mirrors the app)
@@ -108,9 +123,13 @@ class Home:
     def register(self):
         try:
             with open(self.register_file) as f:
-                return json.load(f)
+                rows = json.load(f)
         except FileNotFoundError:
             return []
+        for r in rows:                     # rows written by earlier releases
+            if "license_id" not in r and LEGACY_ID_FIELD in r:
+                r["license_id"] = r.pop(LEGACY_ID_FIELD)
+        return rows
 
     def save_register(self, rows):
         os.makedirs(self.path, mode=0o700, exist_ok=True)
@@ -123,7 +142,7 @@ class Home:
     def next_id(self, today):
         n = 0
         for r in self.register():
-            m = ID_RE.fullmatch(r.get("licence_id", ""))
+            m = ID_RE.fullmatch(r.get("license_id", ""))
             if m and int(m.group(1)) == today.year:
                 n = max(n, int(m.group(2)))
         return "RA-%d-%04d" % (today.year, n + 1)
@@ -154,7 +173,7 @@ class Home:
             raise ToolError("expires is before starts")
         key = self.key()
         lid = self.next_id(today)
-        payload = {"product": PRODUCT, "licence_id": lid, "type": type_, "licensee": licensee, "tier": tier,
+        payload = {"product": PRODUCT, "license_id": lid, LEGACY_ID_FIELD: lid, "type": type_, "licensee": licensee, "tier": tier,
                    "scope": scope, "issued": today.isoformat(), "starts": s.isoformat(),
                    "expires": e.isoformat() if e else None, "notes": notes}
         sig = key.sign(canonical(payload), ec.ECDSA(hashes.SHA384()))
@@ -173,22 +192,22 @@ class Home:
 
     def find(self, lid):
         for r in self.register():
-            if r.get("licence_id") == lid:
+            if r.get("license_id") == lid:
                 return r
-        raise ToolError("no licence %s in the register" % lid)
+        raise ToolError("no license %s in the register" % lid)
 
     def note(self, lid, revoked):
         rows = self.register()
         for r in rows:
-            if r.get("licence_id") == lid:
+            if r.get("license_id") == lid:
                 r["revoked"] = revoked[:300]
                 self.save_register(rows)
                 return
-        raise ToolError("no licence %s in the register" % lid)
+        raise ToolError("no license %s in the register" % lid)
 
     def file_text(self, lid):
         if not ID_RE.fullmatch(lid):
-            raise ToolError("bad licence id")
+            raise ToolError("bad license id")
         with open(os.path.join(self.issued, lid + ".json")) as f:
             return f.read()
 
@@ -204,7 +223,7 @@ class Home:
         except ToolError:
             raise
         except Exception:
-            raise ToolError("not a valid licence file (bad JSON or signature)") from None
+            raise ToolError("not a valid license file (bad JSON or signature)") from None
         return doc["payload"]
 
 
@@ -266,7 +285,7 @@ form.inline { display:inline; }
 
 def make_handler(home, token):
     class H(http.server.BaseHTTPRequestHandler):
-        server_version = "licence-tool"
+        server_version = "license-tool"
 
         def log_message(self, fmt, *a):
             sys.stderr.write("%s %s\n" % (self.command, self.path.split("?")[0]))
@@ -305,11 +324,11 @@ def make_handler(home, token):
         def _page(self, title, body, code=200):
             e = html.escape
             nav = "".join("<a href='%s'%s>%s</a>" % (href, " aria-current=page" if label == title else "", label)
-                          for href, label in (("/", "Licences"), ("/new", "Issue"), ("/verify", "Verify a file")))
+                          for href, label in (("/", "Licenses"), ("/new", "Issue"), ("/verify", "Verify a file")))
             self._send(code, "<!doctype html><html lang=en><head><meta charset=utf-8>"
                        "<meta name=viewport content='width=device-width,initial-scale=1'>"
-                       "<title>%s · Licences</title><link rel=stylesheet href='/style.css'></head><body>"
-                       "<header><h1>radius-admin licences</h1><nav aria-label='Pages'>%s</nav>"
+                       "<title>%s · Licenses</title><link rel=stylesheet href='/style.css'></head><body>"
+                       "<header><h1>radius-admin licenses</h1><nav aria-label='Pages'>%s</nav>"
                        "<span class='muted home'>%s</span></header><main>%s</main>"
                        "</body></html>" % (e(title), nav, e(home.path), body))
 
@@ -338,7 +357,7 @@ def make_handler(home, token):
             if not self._authed():
                 if secrets.compare_digest(q.get("token", ""), token):
                     return self._redirect("/", {"Set-Cookie": "lt=%s; HttpOnly; SameSite=Strict; Path=/" % token})
-                return self._send(403, "Open the URL printed by licence-tool.py serve.", "text/plain; charset=utf-8")
+                return self._send(403, "Open the URL printed by license-tool.py serve.", "text/plain; charset=utf-8")
             try:
                 if u.path == "/":
                     return self._list(q.get("msg", ""))
@@ -394,7 +413,7 @@ def make_handler(home, token):
             rows = []
             for r in reversed(home.register()):
                 cls, text = status_of(r, today)
-                lid = r["licence_id"]
+                lid = r["license_id"]
                 renew = "<a class='btn btn-q' href='/new?renew=%s'>Renew</a>" % e(lid)
                 dl = "<a class='btn btn-q' href='/download?id=%s'>Download</a>" % e(lid)
                 rev = ("" if r.get("revoked") else
@@ -408,12 +427,12 @@ def make_handler(home, token):
             body = ""
             if msg:
                 body += "<p class='card okmsg'>%s</p>" % e(msg)
-            body += ("<div class=card><table><thead><tr><th>Licence</th><th>Licensee</th><th>Type</th><th>Tier</th>"
+            body += ("<div class=card><table><thead><tr><th>License</th><th>Licensee</th><th>Type</th><th>Tier</th>"
                      "<th>Starts</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>%s</tbody></table>"
-                     "%s</div><p class=muted>Revoking only marks the register: licence files are checked offline, "
+                     "%s</div><p class=muted>Revoking only marks the register: license files are checked offline, "
                      "so a server keeps showing a revoked file as valid until it expires.</p>" % (
-                         "".join(rows), "" if rows else "<p class=muted>No licences issued yet.</p>"))
-            self._page("Licences", body)
+                         "".join(rows), "" if rows else "<p class=muted>No licenses issued yet.</p>"))
+            self._page("Licenses", body)
 
         def _new(self, renew, error="", values=None):
             e = html.escape
@@ -440,7 +459,7 @@ def make_handler(home, token):
                      "<label for=expires>Expires (empty: one year for commercial, none for an exception)</label>"
                      "<input id=expires name=expires type=date value='%s'>"
                      "<label for=scope>Scope</label><input id=scope name=scope maxlength=300 value='%s'>"
-                     "<label for=notes>Notes (shown on the customer's Licence page)</label>"
+                     "<label for=notes>Notes (shown on the customer's License page)</label>"
                      "<textarea id=notes name=notes maxlength=1000 rows=3>%s</textarea>"
                      "<div class=actions><button type=submit>Sign and issue</button></div></form></div>" % (
                          self._csrf(), e(v.get("renews", "")),
@@ -451,7 +470,7 @@ def make_handler(home, token):
 
         def _verify_page(self):
             self._page("Verify a file", "<div class=card><form class=stack method=post action='/verify'>%s"
-                       "<label for=text>Licence file contents</label><textarea id=text name=text rows=12 "
+                       "<label for=text>License file contents</label><textarea id=text name=text rows=12 "
                        "class=mono></textarea><div class=actions><button type=submit>Verify</button></div>"
                        "</form></div>" % self._csrf())
     return H
@@ -460,7 +479,7 @@ def make_handler(home, token):
 # ----------------------------------------------------------------- CLI
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--home", default=os.environ.get("LICENCE_HOME", DEFAULT_HOME))
+    ap.add_argument("--home", default=default_home())
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("keygen")
     p = sub.add_parser("issue")
@@ -483,7 +502,7 @@ def main(argv=None):
         if a.cmd == "keygen":
             kid = home.keygen()
             print("signing key: %s (0600; back it up offline)" % home.key_file)
-            print("public key:  %s -> app/radius_admin/licence_keys/%s.pem" % (home.pub_file, kid))
+            print("public key:  %s -> app/radius_admin/license_keys/%s.pem" % (home.pub_file, kid))
         elif a.cmd == "issue":
             lid, path, _ = home.issue(a.licensee, a.tier, a.type, a.starts, a.expires, a.scope, a.notes, a.renews)
             print("%s -> %s" % (lid, path))
@@ -494,7 +513,7 @@ def main(argv=None):
         elif a.cmd == "list":
             today = datetime.date.today()
             for r in home.register():
-                print("%-14s %-10s %-11s %s..%s  %-18s %s" % (r["licence_id"], r["type"], r.get("tier", ""),
+                print("%-14s %-10s %-11s %s..%s  %-18s %s" % (r["license_id"], r["type"], r.get("tier", ""),
                       r["starts"], r.get("expires") or "", status_of(r, today)[1], r["licensee"]))
         elif a.cmd == "serve":
             home.key()                       # fail early without a key

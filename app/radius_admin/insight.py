@@ -19,6 +19,9 @@ REASON_HINTS = (
     (r"MAB registration expired", "The device's MAB registration has expired. Edit the device and set a new "
                                   "expiry date (or clear it)."),
     (r"MAB device is disabled", "The device is registered but disabled. Enable it on its MAB entry."),
+    (r"MAB device is locked to other switch ports",
+     "The device is locked to other switches or ports. If it was moved on purpose, add this switch and port "
+     "to its locations on its MAB entry; otherwise someone may be using its MAC address elsewhere."),
     (r"MAB User-Name does not match", "The switch sent a MAC in User-Name that differs from Calling-Station-Id; "
                                       "check the switch's MAB settings."),
     (r"MAB Calling-Station-Id is not a MAC", "The switch's Calling-Station-Id is not a MAC address; check the "

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m %}
+{% block title %}Profile updates{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Profile updates</h1>
+<p class="lede">Built-in device profiles published by the project between releases, in a signed catalog. Nothing changes on this server until you accept it.</p></div>
+<div class="head-actions"><a class="btn btn-quiet" href="{{ url_for('profiles.catalog_import') }}">Import catalog file</a></div>
+</header>
+{% if error %}<p class="flash flash-error" role="alert">{% if need_stepup %}{{ error }}{% else %}The kept catalog cannot be used: {{ error }}{% endif %}</p>{% endif %}
+{% if not catalog %}
+<section class="panel narrow">
+  <p>No profile updates to review. This server uses catalog {{ summary.in_use }}.</p>
+  {% if summary.state.checked_at %}<p class="small muted">Last checked {{ summary.state.checked_at|dt }}{% if summary.state.check_ok is false %}: <span class="update-error">{{ summary.state.check_error }}</span>{% endif %}.</p>{% endif %}
+  <div class="actions"><a class="btn btn-quiet" href="{{ url_for('profiles.index') }}">Back to device profiles</a></div>
+</section>
+{% else %}
+<section class="panel" aria-labelledby="cat-h">
+  <h2 id="cat-h">Catalog {{ catalog.serial }}</h2>
+  <p class="small muted">Issued {{ catalog.issued }} · {{ 'downloaded' if summary.state.source == 'download' else 'imported' }} {{ summary.state.fetched_at|dt }} · signature checked with this server's update key. This server uses catalog {{ summary.in_use }}.</p>
+  <div class="table-wrap table-wrap-fits"><table>
+    <thead><tr><th scope="col">Profile</th><th scope="col">Change</th><th scope="col">Used by</th></tr></thead>
+    <tbody>{% for i in items %}
+    <tr>
+      <td class="name-cell">{{ i.label }}<span class="cell-sub mono">{{ i.id }}</span></td>
+      <td>{% if i.kind == 'new' %}<span class="tag tag-ok">New</span>
+        {% elif i.kind == 'changed' %}<span class="tag tag-warn">Changed</span> <span class="small muted">revision {{ i.current_revision }} → {{ i.revision }}</span>
+        {% elif i.kind == 'withdrawn' %}<span class="tag tag-danger">Withdrawn</span> <span class="small muted">clients that use it keep it; it is no longer offered</span>
+        {% elif i.kind == 'conflict' %}<span class="tag tag-muted">Not imported</span> <span class="small muted">{{ i.reason }}</span>
+        {% elif i.kind == 'skipped' %}<span class="tag tag-muted">Skipped</span> <span class="small muted">{{ i.reason }}</span>
+        {% else %}<span class="tag tag-muted">Unchanged</span>{% endif %}
+        {% if i.diff and i.kind in ('changed', 'withdrawn') %}
+        <details class="catalog-diff"><summary>{{ i.diff|length }} field{{ '' if i.diff|length == 1 else 's' }}</summary>
+          <table class="small"><thead><tr><th scope="col">Field</th><th scope="col">Now</th><th scope="col">After</th></tr></thead>
+          <tbody>{% for f, before, after in i.diff %}<tr><td class="mono">{{ f }}</td><td class="mono">{{ '—' if before is none else before }}</td><td class="mono">{{ '—' if after is none else after }}</td></tr>{% endfor %}</tbody></table>
+        </details>{% endif %}
+      </td>
+      <td>{{ i.clients }} client{{ '' if i.clients == 1 else 's' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<section class="panel narrow" aria-labelledby="acc-h">
+  <h2 id="acc-h">Accept</h2>
+  {% set n = items|selectattr('kind', 'in', ['new', 'changed', 'withdrawn'])|list|length %}
+  <p>{% if n %}Accepting updates {{ n }} profile{{ '' if n == 1 else 's' }}. Changed reply attributes reach FreeRADIUS at the next Apply; session actions and port names use the new profiles at once.{% else %}This catalog changes no profile on this server; accepting records it.{% endif %}</p>
+  <form method="post" action="{{ url_for('profiles.catalog_accept') }}" class="stack">
+    {{ m.csrf() }}
+    <input type="hidden" name="serial" value="{{ catalog.serial }}">
+    {% if need_stepup %}
+    <fieldset class="stepup-inline"><legend>Confirm it's you</legend>
+      {% with pfx = 'stepup_' %}{% include "auth/_stepup_fields.html" %}{% endwith %}
+    </fieldset>
+    {% endif %}
+    <div class="actions"><button type="submit" class="btn btn-primary">Accept catalog {{ catalog.serial }}</button>
+    <a class="btn btn-quiet" href="{{ url_for('profiles.index') }}">Not now</a></div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

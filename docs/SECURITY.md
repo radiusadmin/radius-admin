@@ -37,7 +37,7 @@ record them in the SSP.
 | — verified | FreeRADIUS rlm_pap | `PKCS5_PBKDF2_HMAC` | OpenSSL FIPS provider |
 | Session tokens, CSRF tokens, salts, TOTP secrets, generated RADIUS secrets | app | `ssl.RAND_bytes` (DRBG) | OpenSSL FIPS provider |
 | Data key (`data.key`, 256-bit) | install.sh | `openssl rand 32` | OpenSSL FIPS provider |
-| TOTP secret encryption at rest (AES-256-GCM, 96-bit nonce); likewise RADIUS client shared secrets and the app's copies of applied files | app | `python3-cryptography` (apt, links system libcrypto) | OpenSSL FIPS provider |
+| TOTP secret encryption at rest (AES-256-GCM, 96-bit nonce); likewise RADIUS client shared secrets, the app's copies of applied files and a form kept across step-up | app | `python3-cryptography` (apt, links system libcrypto) | OpenSSL FIPS provider |
 | TOTP (RFC 6238, HMAC-SHA1) | app | `hmac` → libcrypto | OpenSSL FIPS provider (HMAC-SHA1 is approved) |
 | Session token storage (SHA-256), audit hash chain (SHA-256) | app | `hashlib` | OpenSSL FIPS provider |
 | EAP-TLS (TLS 1.2, FIPS cipher list) | FreeRADIUS rlm_eap_tls | libssl | OpenSSL FIPS provider |
@@ -100,7 +100,11 @@ fingerprints (`hashlib`).
    MAB devices are restricted to a pre-registered list, the `Calling-Station-Id` must
    match, and each device is placed in a dedicated VLAN; they should get only the access
    they need (printers/IoT VLAN with ACLs). The User-Password in MAB requests is the MAC
-   and is not a secret.
+   and is not a secret. A device can also be locked to switches and ports (SPEC section 34):
+   a copied MAC then works only there. That narrows spoofing but does not prevent it: whoever
+   unplugs the device can use its port. The lock trusts the NAS-IP-Address and NAS-Port-Id a
+   switch reports, i.e. any RADIUS client holding a valid shared secret; a request without them
+   is rejected for a locked device.
 4. **TOTP uses HMAC-SHA1** — HMAC-SHA1 remains approved (SP 800-131A Rev. 2) and is
    computed by the FIPS provider; SHA-1 is not used for anything else.
 5. **LDAPS to Active Directory does not go through the OpenSSL FIPS provider — only with the
@@ -716,6 +720,29 @@ exception 8).
   hash); unknown names are rejected by the directory search before any password check. The
   bench proves both with a stand-in ntlm_auth that records every call.
 
+## Actions that continue after confirming identity (SPEC section 4)
+
+When an admin presses a button whose step-up has lapsed (Apply, a Settings save, a Duo change…),
+or whose session expired a moment before, the request is kept so it runs after the
+re-authentication or the new sign-in without being submitted twice.
+
+* **Stored sealed, briefly.** The form fields (which may hold a secret the admin typed, such as
+  an SMTP password or a shared secret) are sealed with the data key (AES-256-GCM, bound to the
+  user and a random id) in `ui.resume_post`, never in a cookie or URL; the database holds only the
+  SHA-256 of the id. Cleared when sent, after 10 minutes, and with its session or user.
+* **Nothing is skipped.** The resume page needs a current step-up (a fresh sign-in is one) and
+  only renders the kept form with the session's new CSRF token; the browser submits it like any
+  other POST, so role, CSRF, Origin and step-up are checked again and the action is audited as
+  usual.
+* **Only its own confirmation sends it.** After step-up, only the step-up started for that id
+  leads to it; a step-up started anywhere else, or after the admin walked away from the prompt,
+  never sends it. After an expired session, the form is kept only when it carries that session's
+  own CSRF token (so it was made by that session, not by another site), and it is sent only if the
+  **same user** signs in again in that browser (the id travels in a SameSite=Strict, HttpOnly
+  cookie). Anyone else signing in on that browser gets the dashboard, and the form is not sent.
+* **Not kept:** file uploads, `fetch()` calls and forms over 256 KiB. The admin submits those again
+  after confirming, as before.
+
 ## Certificates managed in the portal (SPEC section 30)
 
 - Private keys of the 802.1X server certificate and the portal certificate, uploaded or made on
@@ -726,27 +753,46 @@ exception 8).
   `/etc/radius-admin/tls/server.key` root 0600). Audit records, the Apply diff and `cert_status`
   never contain key material; the diff shows a key fingerprint.
 - Allowed keys: RSA ≥ 3072, ECDSA P-256 / P-384; certificates signed with anything but SHA-256, SHA-384 or SHA-512 are refused
+  (PKCS#1 v1.5 or RSASSA-PSS; for PSS the MGF1 hash must be SHA-256/384/512 as well)
   (SPEC section 7). Keys made on the server use `python3-cryptography` on the system OpenSSL.
 - The helper checks every staged certificate and key again (it does not trust the app), installs
   them only through Apply with a backup, and restores everything when FreeRADIUS does not restart or
   the portal does not reload and serve the new certificate. A wrong portal certificate therefore
   cannot lock admins out; the previous one is back within the same apply.
 
-## Licence page and licence files (SPEC section 31)
+## Directory connection managed in the portal (SPEC section 33)
 
-- **No technical enforcement.** The licence status never changes what the portal or FreeRADIUS
-  does; an expired or missing licence changes wording on the Licence page, an admin-only dashboard
+- The connection to the directory is always encrypted (LDAPS or StartTLS) and the directory's
+  certificate is always verified (`require_cert = 'demand'`); the portal has no option for
+  unencrypted LDAP, since the bind password and the passwords of directory accounts would cross
+  the network in clear. An installed unencrypted configuration is flagged on the page.
+- The bind password is stored in PostgreSQL encrypted with the data key (AES-256-GCM); it is
+  written in clear only to the app's staging directory (0600, removed once the helper answered;
+  the applied copies are sealed) and by the root helper into `mods-available/ldap` (root:freerad
+  0640, as before). Audit records, the Apply diff and `ldap_status` never contain it. The login
+  test hands it to `ldapwhoami` in a root-only 0600 file (`-y`), never on the command line.
+- The helper checks the staged document again (keys, types, host names, DNs, password
+  characters, CA certificates) and writes only the lines it manages, so a request cannot add
+  other configuration to the module. It logs in to the directory before installing anything, and
+  restores the previous file when FreeRADIUS does not restart.
+- `ldap_test` lets an admin (with step-up) make the server log in to hosts named in the request
+  (LDAPS/StartTLS, at most 8, 45 s in all); each test is audited.
+
+## License page and license files (SPEC section 31)
+
+- **No technical enforcement.** The license status never changes what the portal or FreeRADIUS
+  does; an expired or missing license changes wording on the License page, an admin-only dashboard
   line and, after a trial, an admin-only banner. The one interaction is the required first setup
-  step: until the licence question is answered, admins' page loads go to the Licence page (POSTs,
+  step: until the license question is answered, admins' page loads go to the License page (POSTs,
   operators, viewers and RADIUS are unaffected, and a failing check redirects nobody). The server
   never contacts anyone about licensing.
-- **Crypto.** Licence files are signed with ECDSA P-384 / SHA-384 (rule 6), with a key separate from
-  the update-signing key. The app holds only public keys (`app/radius_admin/licence_keys/`). The
+- **Crypto.** License files are signed with ECDSA P-384 / SHA-384 (rule 6), with a key separate from
+  the update-signing key. The app holds only public keys (`app/radius_admin/license_keys/`). The
   signature is checked before any field of the file is used; the file is limited to 16 KiB and its
   fields are length-checked and shown escaped.
 - **Signing key.** The private key lives only on the maintainer's machine (0600, directory 0700),
   backed up offline; it is never in the repository or CI. A lost or exposed key is replaced with a
   new one whose public half ships in the next release; files signed with the old key keep working
   while its public key stays in the directory, so remove it in that release if it was exposed.
-- **Issuing page.** `licence-tool.py serve` listens on 127.0.0.1 only and requires the one-time
+- **Issuing page.** `license-tool.py serve` listens on 127.0.0.1 only and requires the one-time
   token it prints, a form token and a same-host Origin on every change.

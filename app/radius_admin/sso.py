@@ -116,7 +116,11 @@ def sp_metadata(base_url, s):
 
 
 def authn_request(base_url, s, relay_state, force=False):
-    """Returns (request_id, redirect_url)."""
+    """Returns (request_id, redirect_url).
+
+    A sign-in asks the identity provider for its account picker (prompt=select_account, read by
+    Microsoft Entra ID and ignored by others), so a browser already signed in to another account
+    is not used silently. Step-up (force) keeps the signed-in account and uses ForceAuthn."""
     from saml2 import BINDING_HTTP_REDIRECT
     from saml2.client import Saml2Client
     c = _config(base_url, s)
@@ -126,6 +130,8 @@ def authn_request(base_url, s, relay_state, force=False):
     reqid, info = client.prepare_for_authenticate(entityid=entity, relay_state=relay_state,
                                                   binding=BINDING_HTTP_REDIRECT, **kw)
     location = dict(info["headers"])["Location"]
+    if not force:
+        location += ("&" if "?" in location else "?") + "prompt=select_account"
     return reqid, location
 
 

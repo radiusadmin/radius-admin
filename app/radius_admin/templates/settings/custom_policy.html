@@ -3,7 +3,8 @@
 {% block title %}Custom policy{% endblock %}
 {% block content %}
 <header class="page-head"><div><h1>Custom policy</h1>
-<p class="lede">Unlang run at the end of post-auth inside <span class="mono">radius_admin_custom</span>. Leave empty for none. File includes, environment expansion, exec and scripting modules are refused.</p></div></header>
+<p class="lede">Unlang run at the end of post-auth inside <span class="mono">radius_admin_custom</span>. Leave empty for none. File includes, environment expansion, exec and scripting modules are refused.</p></div>
+<button type="button" class="btn" data-dialog-open="policy-help" aria-haspopup="dialog">Help and examples</button></header>
 {{ m.apply_note() }}
 {% if error %}<p class="flash flash-error" role="alert">{{ error }}</p>{% endif %}
 <section class="panel">
@@ -20,4 +21,5 @@
   <a class="btn btn-quiet" href="{{ url_for('settings.policy_preview') }}">Preview generated file</a></div>
 </form>
 </section>
+{% include "settings/_policy_help.html" %}
 {% endblock %}

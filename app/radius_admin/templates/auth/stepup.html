@@ -4,11 +4,12 @@
 {% block content %}
 <section class="panel narrow">
   <h1>Confirm it's you</h1>
-  <p class="muted">This action is sensitive. Re-enter your password and second factor. Confirmation lasts a few minutes.</p>
+  <p class="muted">This action is sensitive. Re-enter your password and second factor. Confirmation lasts a few minutes.{% if resume %} Your action continues once you confirm.{% endif %}</p>
   {% if error %}<p class="flash flash-error" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="{{ url_for('auth.stepup') }}" class="stack">
     {{ m.csrf() }}
     <input type="hidden" name="next" value="{{ next }}">
+    {% if resume %}<input type="hidden" name="resume" value="{{ resume }}">{% endif %}
     {% include "auth/_stepup_fields.html" %}
     <div class="actions"><button type="submit" class="btn btn-primary">Confirm</button>
     <a class="btn btn-quiet" href="{{ url_for('dashboard.index') }}">Cancel</a></div>

@@ -4,7 +4,9 @@ app/radius_admin/unlang.py. Since SPEC section 10 the policy does not contain ru
 settings (they are read live from ui.* by SQL functions); SEED_RULES is used by
 run-tests.py to fill ui.access_rule.
 Usage: render.py <policy-out> <clients-out>"""
+import html
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -56,8 +58,24 @@ MFA_REMOTE = dict(id="remote-mfa", type="radius-mfa", enabled=True, address="127
 MFA_REMOTE_PASSWORD = "Remote-Mfa-Pass-2026"
 
 
+HELP_TEMPLATE = os.path.join(HERE, "..", "..", "app", "radius_admin", "templates", "settings", "_policy_help.html")
+
+
+def help_recipes():
+    """The unlang examples of the custom policy help page, joined into one policy body."""
+    with open(HELP_TEMPLATE) as fh:
+        blocks = re.findall(r'<pre class="code help-code"[^>]*>\n?(.*?)</pre>', fh.read(), re.S)
+    return "\n".join(html.unescape(b) for b in blocks)
+
+
 def main():
     pos = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--help-recipes" in sys.argv:
+        # the policy file with every example of the help page as the custom policy
+        with open(pos[0], "w") as fh:
+            fh.write(unlang.render_policy(unlang.validate_custom_policy(help_recipes()), vendors.default(),
+                                          [vendors.builtin("generic-rfc"), CUSTOM_PROFILE]))
+        return
     clients = [dict(name=n, ipaddr=a, secret=s, require_ma=m, limit_proxy_state="auto",
                     nas_type="other", enabled=True) for n, a, s, m in TEST_CLIENTS]
     with open(pos[0], "w") as fh:

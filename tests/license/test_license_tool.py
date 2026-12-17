@@ -1,4 +1,4 @@
-"""tools/licence/licence-tool.py: key generation, issuing, the register, the local web page,
+"""tools/license/license-tool.py: key generation, issuing, the register, the local web page,
 and that the app accepts exactly what the tool signs. Throwaway homes only."""
 import datetime
 import http.client
@@ -15,11 +15,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "app"))
-spec = importlib.util.spec_from_file_location("licence_tool", os.path.join(ROOT, "tools/licence/licence-tool.py"))
+spec = importlib.util.spec_from_file_location("license_tool", os.path.join(ROOT, "tools/license/license-tool.py"))
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
-from radius_admin import licence as app_licence   # noqa: E402
+from radius_admin import license as app_license   # noqa: E402
 
 D = datetime.date
 
@@ -32,7 +32,7 @@ def home(tmp_path):
 
 
 def app_keys(home):
-    return app_licence.load_public_keys(os.path.dirname(home.pub_file))
+    return app_license.load_public_keys(os.path.dirname(home.pub_file))
 
 
 def test_keygen_modes_and_refuses_to_replace(home):
@@ -45,19 +45,51 @@ def test_keygen_modes_and_refuses_to_replace(home):
 def test_issue_is_accepted_by_the_app(home):
     lid, path, text = home.issue("Example Corp", "250-999", today=D(2026, 12, 1))
     assert lid == "RA-2026-0001" and os.stat(path).st_mode & 0o777 == 0o600
-    lic = app_licence.parse(text, app_keys(home))
+    lic = app_license.parse(text, app_keys(home))
     assert lic["licensee"] == "Example Corp" and lic["tier"] == "250-999"
     assert lic["starts"] == D(2026, 12, 1) and lic["expires"] == D(2027, 11, 30)
     assert home.issue("Example Org", today=D(2026, 12, 2))[0] == "RA-2026-0002"
     assert home.issue("Example Org", today=D(2027, 1, 2))[0] == "RA-2027-0001"
-    assert [r["licence_id"] for r in home.register()] == ["RA-2026-0001", "RA-2026-0002", "RA-2027-0001"]
+    assert [r["license_id"] for r in home.register()] == ["RA-2026-0001", "RA-2026-0002", "RA-2027-0001"]
+
+
+def test_files_work_on_earlier_releases(home):
+    """Issued files also carry "licence_id", the key earlier releases read."""
+    _, _, text = home.issue("Example Corp", today=D(2026, 12, 1))
+    p = json.loads(text)["payload"]
+    assert p["license_id"] == p["licence_id"] == "RA-2026-0001"
+
+
+def test_register_from_earlier_releases(home):
+    with open(home.register_file, "w") as f:
+        json.dump([{"licence_id": "RA-2026-0007", "type": "commercial", "licensee": "Example Corp",
+                    "starts": "2026-11-01", "expires": "2027-10-31"}], f)
+    assert home.find("RA-2026-0007")["licensee"] == "Example Corp"
+    assert home.issue("Example Org", today=D(2026, 12, 2))[0] == "RA-2026-0008"
+
+
+def test_default_home_falls_back_to_the_old_folder(tmp_path, monkeypatch):
+    new, old = tmp_path / "license-signing", tmp_path / "licence-signing"
+    monkeypatch.setattr(tool, "DEFAULT_HOME", str(new))
+    monkeypatch.setattr(tool, "LEGACY_HOME", str(old))
+    monkeypatch.delenv("LICENSE_HOME", raising=False)
+    monkeypatch.delenv("LICENCE_HOME", raising=False)
+    assert tool.default_home() == str(new)
+    old.mkdir()
+    assert tool.default_home() == str(old)
+    new.mkdir()
+    assert tool.default_home() == str(new)
+    monkeypatch.setenv("LICENCE_HOME", "/x/old-env")
+    assert tool.default_home() == "/x/old-env"
+    monkeypatch.setenv("LICENSE_HOME", "/x/new-env")
+    assert tool.default_home() == "/x/new-env"
 
 
 def test_leap_day_and_exception_without_end(home):
     _, _, text = home.issue("Example Corp", starts="2028-02-29", today=D(2028, 2, 1))
-    assert app_licence.parse(text, app_keys(home))["expires"] == D(2029, 2, 28)
+    assert app_license.parse(text, app_keys(home))["expires"] == D(2029, 2, 28)
     _, _, text = home.issue("Example Corp", "", "exception", today=D(2028, 2, 1))
-    assert app_licence.parse(text, app_keys(home))["expires"] is None
+    assert app_license.parse(text, app_keys(home))["expires"] is None
 
 
 @pytest.mark.parametrize("kw, message", [
@@ -74,7 +106,7 @@ def test_issue_validation(home, kw, message):
 
 def test_verify_and_revoke(home, tmp_path):
     lid, _, text = home.issue("Example Corp")
-    assert home.verify(text)["licence_id"] == lid
+    assert home.verify(text)["license_id"] == lid
     with pytest.raises(tool.ToolError):
         home.verify(text.replace("Example Corp", "Example Org"))
     other = tool.Home(str(tmp_path / "other"))
@@ -136,9 +168,9 @@ def test_web_needs_the_token(web):
     code, headers, _ = req(port, "GET", "/?token=" + token)
     assert code == 303 and "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]
     code, headers, body = req(port, "GET", "/", cookie=token)
-    assert code == 200 and "No licences issued yet" in body
+    assert code == 200 and "No licenses issued yet" in body
     assert "default-src 'none'" in headers["Content-Security-Policy"] and "<style" not in body
-    assert "<a href='/' aria-current=page>Licences</a>" in body and "Register<" not in body
+    assert "<a href='/' aria-current=page>Licenses</a>" in body and "Register<" not in body
     assert "<a href='/new' aria-current=page>Issue</a>" in req(port, "GET", "/new", cookie=token)[2]
     assert req(port, "POST", "/new", {"licensee": "x", "csrf": token})[0] == 403          # no cookie
 
@@ -149,16 +181,16 @@ def test_web_issue_download_renew_revoke(web, home):
                                             "starts": "2026-12-01", "expires": "", "scope": "Unlimited",
                                             "notes": "", "csrf": token}, cookie=token)
     assert code == 303
-    lid = home.register()[0]["licence_id"]
+    lid = home.register()[0]["license_id"]
     code, headers, body = req(port, "GET", "/download?id=" + lid, cookie=token)
     assert code == 200 and "attachment" in headers["Content-Disposition"]
-    assert app_licence.parse(body, app_keys(home))["expires"] == D(2027, 11, 30)
+    assert app_license.parse(body, app_keys(home))["expires"] == D(2027, 11, 30)
     code, _, body = req(port, "GET", "/new?renew=" + lid, cookie=token)
     assert "value='2027-12-01'" in body and "Renewal of " + lid in body
     assert req(port, "POST", "/revoke", {"id": lid, "reason": "revoked", "csrf": token}, cookie=token)[0] == 303
     assert home.find(lid)["revoked"] == "revoked"
     code, _, body = req(port, "POST", "/verify", {"text": body, "csrf": token}, cookie=token)
-    assert code == 400                                       # an HTML page, not a licence file
+    assert code == 400                                       # an HTML page, not a license file
     code, _, body = req(port, "POST", "/verify", {"text": home.file_text(lid), "csrf": token}, cookie=token)
     assert code == 200 and "Valid signature" in body
 

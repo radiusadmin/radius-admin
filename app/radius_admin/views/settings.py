@@ -51,7 +51,9 @@ def index():
                 limits[k] = int(v)
         subnet = request.form.get("admin_subnet", "").strip()
         default_profile = request.form.get("default_vendor_profile", s["default_vendor_profile"])
-        if default_profile not in vendors.catalog():
+        cat = vendors.catalog()
+        if default_profile not in cat or (default_profile in cat.withdrawn
+                                          and default_profile != s["default_vendor_profile"]):
             errors["default_vendor_profile"] = "Choose a device profile from the list."
         priv15 = form_bool("admin_priv15")
         admin_dir = form_bool("admin_directory")
@@ -126,7 +128,8 @@ def index():
                  dot1x_peap_directory=peap_dir, banner_text=banner, display_timezone=zone,
                  limits=dict(s["limits"], **{k: request.form.get(k, "") for k in SESSION_LIMITS}))
     return render_template("settings/index.html", s=s, errors=errors, zones=timezones(),
-                           vendor_choices=vendors.choices(vendors.catalog())), (400 if errors else 200)
+                           vendor_choices=vendors.choices(vendors.catalog(), keep=s["default_vendor_profile"])), \
+        (400 if errors else 200)
 
 
 @bp.route("/custom-policy", methods=["GET", "POST"])

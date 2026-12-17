@@ -365,6 +365,28 @@ def test_settings_and_custom_policy(browser, superconn, logged_in):
     assert q(superconn, "SELECT value FROM ui.setting WHERE key='custom_policy'") == [(text,)]
 
 
+def test_custom_policy_help(browser, superconn, logged_in):
+    """The page carries the help book; every example in it passes Save's checks.
+    (The FreeRADIUS bench loads the same examples with radiusd -XC.)"""
+    import html as _html
+    from radius_admin.unlang import validate_custom_policy
+    u = logged_in("admin")
+    stepup(browser, superconn, u)
+    page = browser.text(browser.get("/custom-policy"))
+    assert 'data-dialog-open="policy-help"' in page and '<dialog id="policy-help"' in page
+    chapters = re.findall(r'data-book-goto="(\d+)"', page)
+    assert len(chapters) == page.count("data-book-page") >= 8
+    assert chapters == [str(i) for i in range(len(chapters))]
+    recipes = re.findall(r'<pre class="code help-code" id="(ph-r\d+)">\n?(.*?)</pre>', page, re.S)
+    assert len(recipes) >= 5
+    for rid, body in recipes:
+        assert 'data-insert-snippet="%s"' % rid in page
+        text = _html.unescape(body)
+        assert validate_custom_policy(text) == text
+        assert browser.post("/custom-policy", {"custom_policy": text}).status_code == 302
+    assert "fips" not in page.lower()       # rule 7: no FIPS wording in standard mode
+
+
 # ----------------------------------------------------------- UI admins
 def test_ui_admin_management(app, browser, superconn, logged_in):
     u = logged_in("admin")

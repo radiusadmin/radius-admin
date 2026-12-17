@@ -45,6 +45,12 @@
         <select id="e-{{ loop.index }}" name="expires_days" class="select-auto" title="Expiry">
           {% for k, label in expiry_choices %}<option value="{{ k }}">{{ 'No expiry' if not k else 'Expires in ' ~ label }}</option>{% endfor %}
         </select>
+        {% if r.nas %}<label class="sr-only" for="l-{{ loop.index }}">Lock {{ r.mac }} to</label>
+        <select id="l-{{ loop.index }}" name="lock" class="select-auto" title="Lock to where it was seen">
+          <option value="">Any switch</option>
+          <option value="switch">This switch only</option>
+          {% if r.nas_port_id %}<option value="port">This port only</option>{% endif %}
+        </select>{% endif %}
         <label class="sr-only" for="d-{{ loop.index }}">Description for {{ r.mac }}</label>
         <input id="d-{{ loop.index }}" name="description" maxlength="200" placeholder="Description (optional)" class="input-desc">
         <button class="btn btn-primary btn-small" type="submit">Approve</button>

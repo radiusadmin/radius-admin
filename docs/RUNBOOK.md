@@ -29,7 +29,9 @@ Contents: 1 Prerequisites · 2 Plan the maintenance window · 3 Install step by 
 | Backup of the VM | hypervisor snapshot taken right before the window |
 
 `deploy/preflight.sh` checks all of this read-only and exits non-zero on blocking
-problems. Run it a few days before the window:
+problems. Run it a few days before the window. When the administrators reach the server through
+a router (the portal address is outside the management subnet), give both:
+`--admin-net CIDR --listen-ip IP`; the address must be on this server.
 
 ```bash
 sudo ./deploy/preflight.sh | tee /root/preflight-$(date +%F).txt
@@ -635,11 +637,16 @@ needs root.
 
 * Changes to **clients, access rules, custom policy, settings** are *pending* until
   applied. The dashboard shows a banner. Apply page → review the diff of both generated
-  files → **Validate** (no change) → **Apply** (step-up re-authentication required).
+  files → **Validate** (no change) → **Apply** (step-up re-authentication required; when it
+  asks you to confirm your identity, Apply continues by itself afterwards).
 * Apply = helper validates a private raddb copy as `freerad` → backs up the two live
   files to `/var/lib/radius-admin-helper/backups/<UTC ts>/` → installs them atomically →
   `systemctl restart freeradius` → waits ≤ 15 s for *active* and UDP 1812 → on failure
   restores the backup and restarts again (`rolled_back: true` in the result).
+* **Custom policy**: *Help and examples* on its page explains when it runs, what it can read
+  (`&control:Tmp-String-1` = how the login was checked, `&control:Tmp-String-0` = the chosen
+  VLAN), what Save refuses, and has examples to insert (session timeout for MAB, a VLAN for one
+  switch, a reject per SSID, a banner for device admins, an idle timeout).
 * **Switch admins and MAB devices are live immediately** (SQL) — no apply needed.
 * **Rollback** (admin role): Apply page → history → pick a backup id → Rollback. The
   helper keeps the newest 50 backups.
@@ -894,7 +901,7 @@ sudo systemctl restart radius-admin-snmp
 
 Use **Send test alert** to check delivery.
 
-### 6.6 MAB: expiry, vendor names and unknown devices
+### 6.6 MAB: expiry, vendor names, unknown devices and locations
 
 * **Expiry**: optional “Expires after” date on a MAB device (access ends at the end of
   that day, UTC). Expired devices are rejected but stay listed (filter *Expired*) so they
@@ -913,6 +920,19 @@ Use **Send test alert** to check delivery.
   or falls back to it later; such MAB attempts are rejected with the reason *MAB not used:
   this device authenticates with a certificate*. Register the MAC under MAB devices if it
   really needs MAB.
+* **Locked to switches and ports**: *Locked to* on a MAB device lists where it may use MAB,
+  one location per line — a switch (IPv4 address, subnet or RADIUS client name), then
+  optionally the port exactly as the switch sends it in NAS-Port-Id (case is ignored, but
+  `Gi1/0/5` and `GigabitEthernet1/0/5` differ: copy the name from Unknown devices, Sessions or
+  the auth log). No port means any port on that switch; an empty list means any switch.
+  Elsewhere the device is rejected with *MAB device is locked to other switch ports*, the list
+  shows a *Wrong location* tag with where it was seen, and the device form offers *Also allow
+  this port* for a device that was moved on purpose. *Clear warning* hides the tag and keeps
+  the lock. On Unknown devices, *Approve* can lock the device to the switch or port it was seen
+  on. CSV import takes the locations as an optional fifth column, separated by `;`
+  (`00-11-22-33-44-55,40,printer,,192.0.2.21 Gi1/0/5;192.0.2.22`). Switches that report only an
+  IPv6 address cannot be locked to. After upgrading, **Apply** once so rejects carry the new
+  reason (until then they read "not registered").
 
 ### 6.7 Why was it rejected?
 
@@ -1582,6 +1602,48 @@ openssl dgst -sha384 -verify /usr/local/share/radius-admin/update-signing.pem \
 sha384sum radius-admin-<version>.tar.gz     # compare with bundle.sha384 in manifest.json
 ```
 
+### 9.4 Built-in device profiles between releases (signed profiles catalog)
+
+A new or corrected built-in device profile can reach servers without a radius-admin release
+(SPEC section 32). Servers download the catalog with their update check (once a day while update
+checks are on, or when an admin asks); nothing is used until an admin accepts it on the Device
+profiles page.
+
+**Maintainer.** A profile change lands like any other: a pull request to `dev` with its tests.
+The same pull request records the revision:
+
+```bash
+python3 tools/profiles/catalog.py update          # after changing or adding vendor_profiles/<id>.json
+```
+```bash
+python3 tools/profiles/catalog.py withdraw <id>   # a profile that should no longer be offered
+```
+
+Never remove a profile file; withdraw it. `catalog.py check` (CI) fails when the files and
+`vendor_profiles/_catalog.json` differ. To publish between releases, bring the change to `main`
+(with approval), then run **Actions → Profiles catalog → Run workflow** on `main`. It signs the
+catalog with the release key (environment `release`) and replaces the assets of the GitHub release
+`profiles-catalog`; it refuses another branch and a serial lower than the published one, and does
+nothing when the serial is already published. A server on a release that already ships the
+profile sees nothing new.
+
+**Check a catalog by hand:**
+
+```bash
+openssl dgst -sha384 -verify /usr/local/share/radius-admin/update-signing.pem \
+    -signature vendor-profiles-catalog.json.sig vendor-profiles-catalog.json
+```
+
+**On a server.** Device profiles shows a *Profile updates* panel to admins: **Check for profile
+updates** downloads now (also when update checks are off), **Review and accept** lists what would
+change (new, changed with each field before and after, withdrawn, and the clients using each) and
+accepts with step-up. Apply afterwards when a changed profile is in use. A server without access
+to GitHub: download `vendor-profiles-catalog.json` and `.sig` from the `profiles-catalog` release
+elsewhere and use **Import catalog file**. The update check log (`journalctl -u radius-admin-update-check`) has a
+`profiles catalog:` line for each run: received, already on this server, not newer, checked less
+than a day ago, update checks are off, or the reason a download or signature check failed. A
+proxy in `/etc/radius-admin/update.env` applies to this download too.
+
 ## 10. Rollback of the whole change
 
 ```bash
@@ -1759,7 +1821,11 @@ configure it. It needs nothing from the stock FreeRADIUS files:
   or `RA_OCSP_URL` in the environment). Without one, EAP OCSP is off and the nginx site has no
   `ssl_ocsp` lines. Preflight checks the responder's name only when one is set.
 
-**Set up the directory later** (by hand until the portal's Setup step exists):
+**Set up the directory later** in the console: **Settings → Directory** (§13.6), turn on *Use
+a directory*, fill in the servers, bind account, password, search base and the directory's CA,
+*Test connection*, save, then Apply changes.
+
+Or by hand on the console:
 
 1. In `/etc/freeradius/mods-available/ldap` set `server`, `port`, `identity`, `password`,
    `base_dn` and, in `tls { }`, `ca_file` (the CA of your domain controllers). Test the login with
@@ -1807,33 +1873,65 @@ Troubleshooting: "the private key does not belong to the certificate" (wrong key
 issued certificate: the CA signed another request); "does not name …" (add the name as a DNS
 subject alternative name); "key type … is not allowed" (re-issue with RSA 3072+ or ECDSA).
 
-### 13.6 Licence
+### 13.6 Directory in the console
+
+**Settings → Directory** shows the LDAP connection FreeRADIUS uses (servers, encryption, bind
+account, search base, the CA it checks the directory's certificate against) and lets an
+administrator (with step-up) change it. Nothing is installed until **Apply changes**.
+
+- **Use a directory**: off means FreeRADIUS does not connect to a directory; EAP-TLS and
+  directory accounts are rejected, local accounts and MAB keep working. The other settings are
+  kept for later.
+- **Connection**: LDAPS (port 636) or StartTLS (port 389). There is no unencrypted option.
+- **Servers**: one per line, in the order FreeRADIUS tries them (`dc01.example.net`,
+  `dc02.example.net:3269` for a global catalog). The name must match the domain controller's
+  certificate.
+- **Bind account**: the account name alone (`radius-bind`; the domain is added from the search
+  base, `dc=example,dc=net` → `radius-bind@example.net`), user@domain (when the sign-in suffix
+  differs from the search base) or the full DN (directories other than Active Directory);
+  `EXAMPLE\radius-bind` is not possible. **Bind password** (never shown; leave it empty to keep
+  the current one; a backslash is not possible), **search base**.
+- **Directory server certificate**: keep the installed CA setting, the client certificate CA
+  (Certificates page), the operating system's trusted CAs, or a CA certificate uploaded here.
+- **Advanced**: connect and search timeouts.
+
+**Test connection** logs in to each server with the form's settings and saves nothing. On
+Apply the server does the same before it changes anything: if a server rejects the account or
+password, or no server answers, nothing is installed. If FreeRADIUS still does not start, the
+previous file is restored. Updates keep the settings.
+
+The first time, the form shows what is installed (never the password); saving makes the portal
+manage the connection. **Stop managing it here** leaves the installed settings as they are.
+An installed connection without encryption is flagged; the form then preselects StartTLS.
+
+### 13.7 License
 
 radius-admin is source available under the Business Source License 1.1; see LICENSING.md. Nothing
 is locked whatever you record.
 
-1. Settings → **Licence**: choose free use (personal, or fewer than 50 people) or commercial. For
-   commercial, install the licence file, or, without one yet, press "Start the 60-day trial". This
+1. Settings → **License**: choose free use (personal, or fewer than 50 people) or commercial. For
+   commercial, install the license file, or, without one yet, press "Start the 60-day trial". This
    is the first setup step: an admin is taken to this
    page at sign-in until it is answered (operators, viewers and RADIUS are never affected). The
    60-day trial starts the first time you choose it and does not restart. Changing the answer later
-   asks you to confirm the licence definitions; earlier answers are listed on the page.
-2. A commercial licence or written exception is a `.json` licence file (upload or paste). It is checked on the server against the project's public key. A renewed
-   licence is installed the same way.
-3. Admins see one line on the dashboard when something needs attention (a trial ending, a licence
+   asks you to confirm the license definitions; earlier answers are listed on the page.
+2. A commercial license or written exception is a `.json` license file (upload or paste). It is checked on the server against the project's public key. A renewed
+   license is installed the same way.
+3. Admins see one line on the dashboard when something needs attention (a trial ending, a license
    expiring); "Hide for 30 days" hides that line. After a trial ends, a banner on every admin page
-   says so until a licence is installed or the answer changes. Changes are in the Audit log
-   (`licence.*`).
+   says so until a license is installed or the answer changes. Changes are in the Audit log
+   (`license.*`).
 
-**Issuing licences (maintainer).** On the machine that holds the signing key, as root:
+**Issuing licenses (maintainer).** On the machine that holds the signing key, as root:
 
-    tools/licence/licence-tool.py serve          # prints http://localhost:8766/?token=…
-    tools/licence/licence-tool.py issue --licensee "Example Corp" --tier 50-249
-    tools/licence/licence-tool.py list
+    tools/license/license-tool.py serve          # prints http://localhost:8766/?token=…
+    tools/license/license-tool.py issue --licensee "Example Corp" --tier 50-249
+    tools/license/license-tool.py list
 
-Files: `/root/.config/radius-admin/licence-signing/` (`signing-key.pem` 0600, `public.pem`,
-`register.json`, `issued/`). Back up the whole directory offline after issuing. Revoking only marks
+Files: `/root/.config/radius-admin/license-signing/` (`signing-key.pem` 0600, `public.pem`,
+`register.json`, `issued/`); a home created by an earlier release as `…/licence-signing/` is used as long as
+`license-signing/` does not exist (rename it when convenient). Back up the whole directory offline after issuing. Revoking only marks
 the register: a server keeps a revoked file valid until it expires, so issue revocable deals with
 short terms. To rotate the key: move the old directory aside, `keygen`, copy `public.pem` to
-`app/radius_admin/licence_keys/<key id>.pem` in the next release, keep the old public key there
-until the licences it signed have expired (remove it at once if it was exposed).
+`app/radius_admin/license_keys/<key id>.pem` in the next release, keep the old public key there
+until the licenses it signed have expired (remove it at once if it was exposed).

@@ -123,3 +123,19 @@ def query_one_optional(sql, params=(), conn=None):
             row = None
         cur.execute("RELEASE SAVEPOINT ra_optional")
         return row
+
+
+def query_optional(sql, params=(), conn=None):
+    """query inside a savepoint: [] instead of aborting the transaction when the query fails
+    (a table that a later upgrade phase adds)."""
+    c = conn or get_db()
+    with c.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute("SAVEPOINT ra_optional")
+        try:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        except psycopg2.Error:
+            cur.execute("ROLLBACK TO SAVEPOINT ra_optional")
+            rows = []
+        cur.execute("RELEASE SAVEPOINT ra_optional")
+        return rows
