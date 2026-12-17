@@ -5,7 +5,7 @@ Each release has a section here. `main` builds are the stable releases (`0.2.0`)
 show the "Unreleased" section plus their commits. Bump `VERSION` on `dev` right after a
 release, so previews sort after it.
 
-## Unreleased
+## 0.3.2 - 2026-12-17
 
 ### Added
 - **MAB devices locked to switches and ports.** A MAB device can be limited to certain
