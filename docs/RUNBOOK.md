@@ -637,7 +637,8 @@ needs root.
 
 * Changes to **clients, access rules, custom policy, settings** are *pending* until
   applied. The dashboard shows a banner. Apply page → review the diff of both generated
-  files → **Validate** (no change) → **Apply** (step-up re-authentication required).
+  files → **Validate** (no change) → **Apply** (step-up re-authentication required; when it
+  asks you to confirm your identity, Apply continues by itself afterwards).
 * Apply = helper validates a private raddb copy as `freerad` → backs up the two live
   files to `/var/lib/radius-admin-helper/backups/<UTC ts>/` → installs them atomically →
   `systemctl restart freeradius` → waits ≤ 15 s for *active* and UDP 1812 → on failure
@@ -900,7 +901,7 @@ sudo systemctl restart radius-admin-snmp
 
 Use **Send test alert** to check delivery.
 
-### 6.6 MAB: expiry, vendor names and unknown devices
+### 6.6 MAB: expiry, vendor names, unknown devices and locations
 
 * **Expiry**: optional “Expires after” date on a MAB device (access ends at the end of
   that day, UTC). Expired devices are rejected but stay listed (filter *Expired*) so they
@@ -919,6 +920,19 @@ Use **Send test alert** to check delivery.
   or falls back to it later; such MAB attempts are rejected with the reason *MAB not used:
   this device authenticates with a certificate*. Register the MAC under MAB devices if it
   really needs MAB.
+* **Locked to switches and ports**: *Locked to* on a MAB device lists where it may use MAB,
+  one location per line — a switch (IPv4 address, subnet or RADIUS client name), then
+  optionally the port exactly as the switch sends it in NAS-Port-Id (case is ignored, but
+  `Gi1/0/5` and `GigabitEthernet1/0/5` differ: copy the name from Unknown devices, Sessions or
+  the auth log). No port means any port on that switch; an empty list means any switch.
+  Elsewhere the device is rejected with *MAB device is locked to other switch ports*, the list
+  shows a *Wrong location* tag with where it was seen, and the device form offers *Also allow
+  this port* for a device that was moved on purpose. *Clear warning* hides the tag and keeps
+  the lock. On Unknown devices, *Approve* can lock the device to the switch or port it was seen
+  on. CSV import takes the locations as an optional fifth column, separated by `;`
+  (`00-11-22-33-44-55,40,printer,,192.0.2.21 Gi1/0/5;192.0.2.22`). Switches that report only an
+  IPv6 address cannot be locked to. After upgrading, **Apply** once so rejects carry the new
+  reason (until then they read "not registered").
 
 ### 6.7 Why was it rejected?
 

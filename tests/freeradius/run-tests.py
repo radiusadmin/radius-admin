@@ -663,6 +663,43 @@ def mab_cases(prefix):
     record("MAC-shaped user without NAS-Port-Type=Ethernet is not MAB -> Reject", code == "reject", out[-400:])
     code, out = radclient(prefix, SW_IN, eth + ['User-Name = "aabbcc0000011"', 'User-Password = "x"'])
     record("13-hex-digit user name is not MAB -> Reject", code == "reject", out[-400:])
+    mab_lock_cases(prefix, eth)
+
+
+def mab_lock_cases(prefix, eth):
+    """SPEC section 34: a device locked to a switch port is accepted only there."""
+    psql("INSERT INTO mab_device (mac, vlan, description) VALUES ('AA-BB-CC-00-00-05', 160, 'locked printer');"
+         "INSERT INTO mab_device_lock (device_id, nas, port) SELECT id, '%s', 'Gi1/0/7' FROM mab_device"
+         " WHERE mac='AA-BB-CC-00-00-05'" % SW_IN[0])
+    dev = ['User-Name = "aabbcc000005"', 'User-Password = "aabbcc000005"', 'Calling-Station-Id = "AA-BB-CC-00-00-05"']
+    code, out = radclient(prefix, SW_IN, eth + dev)
+    record("MAB LOCK: device on its locked port (case ignored) -> Accept VLAN 160",
+           code == "accept" and 'Tunnel-Private-Group-Id:0 = "160"' in out, out[-400:])
+    other = [a for a in eth if not a.startswith("NAS-Port-Id")]
+    def last_reason():
+        return psql("SELECT reason FROM radpostauth WHERE authmethod='mab' AND callingstationid='AA-BB-CC-00-00-05'"
+                    " ORDER BY id DESC LIMIT 1")
+    code, out = radclient(prefix, SW_IN, other + ['NAS-Port-Id = "gi1/0/8"'] + dev)
+    reason = last_reason()
+    seen = psql("SELECT attempts||'|'||host(nas_ip)||'|'||nas_port_id FROM mab_lock_violation v"
+                " JOIN mab_device d ON d.id = v.device_id WHERE d.mac='AA-BB-CC-00-00-05'")
+    queued = psql("SELECT count(*) FROM mab_pending WHERE mac='AA-BB-CC-00-00-05'")
+    record("MAB LOCK: same switch, other port -> Reject, reason logged, attempt recorded, not queued",
+           code == "reject" and "locked to other switch ports" in reason
+           and seen == "1|%s|gi1/0/8" % SW_IN[0] and queued == "0", "%s %r %r %r" % (code, reason, seen, queued))
+    code, out = radclient(prefix, SW_IN, other + dev)
+    record("MAB LOCK: no NAS-Port-Id -> Reject (fail closed)",
+           code == "reject" and "locked to other switch ports" in last_reason(), out[-400:])
+    code, out = radclient(prefix, SW_IN, ['NAS-IP-Address = 198.51.100.99'] + eth[1:] + dev)
+    record("MAB LOCK: same port name from another switch address -> Reject",
+           code == "reject" and "locked to other switch ports" in last_reason(), out[-400:])
+    before = tables_fingerprint()
+    for pl in ("Gi1/0/7' OR '1'='1", "Gi1/0/7\\047 OR 1=1 --", "x'); DELETE FROM mab_device_lock; --"):
+        code, out = radclient(prefix, SW_IN, other + ['NAS-Port-Id = "%s"' % pl] + dev)
+        locks = psql("SELECT count(*) FROM mab_device_lock")
+        record("INJECTION in NAS-Port-Id %r for a locked MAB device -> Reject, tables intact" % pl,
+               code == "reject" and tables_fingerprint() == before and locks == "1", "%s locks=%s" % (code, locks))
+    psql("DELETE FROM mab_device WHERE mac='AA-BB-CC-00-00-05'")
 
 
 def log_tail_since(logname, mark):

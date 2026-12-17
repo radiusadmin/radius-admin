@@ -11,6 +11,14 @@
   ready(function () {
     document.body.classList.add("js");
 
+    // After step-up: send the action that needed it again (auth/resume.html), once.
+    var resume = document.querySelector("form[data-resume]");
+    if (resume) {
+      resume.querySelectorAll("button, a").forEach(function (b) { b.setAttribute("aria-disabled", "true"); });
+      resume.submit();
+      return;
+    }
+
     // Mobile navigation drawer.
     var toggle = document.querySelector("[data-nav-toggle]");
     var nav = document.getElementById("sidenav");
@@ -568,7 +576,8 @@
           buttons.forEach(function (b) { b.disabled = false; });
           syncBulk();
         };
-        fetch(form.action, {method: "POST", credentials: "same-origin", headers: {Accept: "application/json"}, body: body})
+        // getAttribute: the forms have a control named "action", which hides the action property
+        fetch(form.getAttribute("action"), {method: "POST", credentials: "same-origin", headers: {Accept: "application/json"}, body: body})
           .then(function (r) {
             if ((r.headers.get("Content-Type") || "").indexOf("application/json") !== 0) {
               if (r.ok) { window.location.reload(); return null; }      // signed out

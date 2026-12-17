@@ -8,6 +8,12 @@ release, so previews sort after it.
 ## Unreleased
 
 ### Added
+- **MAB devices locked to switches and ports.** A MAB device can be limited to certain
+  switches, subnets of switches or single ports; MAB from anywhere else is rejected, and the
+  device list flags the attempt with the switch and port it came from. Unknown devices can be
+  approved for the switch or port they were seen on with one click, and the CSV import takes the
+  locations as an optional fifth column. Devices without locations work as before. Apply once
+  after upgrading so these rejects show their own reason. RUNBOOK §6.6.
 - **Directory settings in the console.** Settings → Directory changes the LDAP connection
   FreeRADIUS uses: the servers (in failover order, each with its port), LDAPS or StartTLS, the
   bind account and password, the search base, the CA the directory's certificate is checked
@@ -29,6 +35,14 @@ release, so previews sort after it.
   no longer offered. Servers without access to GitHub can import the catalog file.
 
 ### Changed
+- **Actions continue after you confirm your identity or sign in again.** When Apply and restart,
+  a settings save or any other admin action needed you to re-enter your password and second factor
+  (or confirm at your identity provider), the console used to drop the action and ask you to press
+  the button again. It now runs the action right after the confirmation. The same happens when your
+  session expired just before you pressed the button: instead of "Your form expired", you sign in
+  and the action continues, as long as you sign in as the same user. The form is kept encrypted for
+  up to 10 minutes and only that confirmation or sign-in sends it. File uploads still need to be
+  submitted again. Database migration `106-stepup-resume.sql` (additive).
 - **Single sign-on asks which account to use.** Signing in with SSO now opens the identity
   provider's account picker (`prompt=select_account`, Microsoft Entra ID) instead of signing in
   silently with whatever account the browser is already using. Re-confirming your identity for an
@@ -40,6 +54,9 @@ release, so previews sort after it.
   license page's history keeps earlier answers. Audit entries are now named `license.*`.
 
 ### Fixed
+- **Session actions work again from the Sessions page.** Re-authenticate, Bounce port and
+  Disconnect, for one session or several, failed with "The action could not be sent" since
+  0.2.3: the page sent them to a wrong address.
 - **Certificates signed with RSA-PSS are accepted.** Apply refused a server certificate whose CA
   signs with RSASSA-PSS (for example AD CS with the alternate signature algorithm on) with
   "signature algorithm rsassaPss is not allowed", although it was signed with SHA-256. The

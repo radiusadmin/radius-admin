@@ -472,6 +472,7 @@ textarea.code-edit { min-height: 22rem; line-height: 1.45; tab-size: 4; white-sp
 .flash-success { border-color: var(--teal); background: var(--teal-bg); }
 .flash-error { border-color: var(--red); background: var(--red-bg); }
 .flash-info { border-color: var(--steel-300); }
+.flash-warn { border-color: var(--amber-line); background: var(--amber-bg); }
 
 /* ------------------------------------------------------- apply and diff */
 .apply-bar {

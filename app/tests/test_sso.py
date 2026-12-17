@@ -206,6 +206,43 @@ def test_sso_stepup_uses_force_authn(app, idp, superconn):
     assert post_acs(b, resp).status_code == 401
 
 
+def test_sso_stepup_sends_the_bounced_action_again(app, idp, superconn):
+    """Apply pressed with a lapsed step-up: after the identity provider confirms the user, the
+    way back goes through the resume page, which sends Apply again (SPEC section 4)."""
+    import re
+    b = Browser(app)
+    sso_login(b, idp, groups=("g-adm",))
+    q(superconn, "UPDATE ui.session SET stepup_at = now() - interval '1 day'")
+    r = b.post("/apply/apply", {"expected": ""}, csrf_page="/apply/")
+    rid = parse_qs(urlparse(r.headers["Location"]).query)["resume"][0]
+    r = b.get(r.headers["Location"])
+    assert r.status_code == 302 and "resume=" + rid in r.headers["Location"]
+    r = b.get(r.headers["Location"])                          # /saml/login?stepup=1&...&resume=
+    resp, _ = answer(idp, r.headers["Location"], groups=("g-adm",))
+    r = post_acs(b, resp)
+    m = re.search(r'content="0;url=(/stepup/resume\?id=%s[^"]*)"' % rid, b.text(r))
+    assert r.status_code == 200 and m, b.text(r)
+    r = b.get(m.group(1).replace("&amp;", "&"))
+    assert r.status_code == 200 and 'action="/apply/apply" data-resume' in b.text(r)
+
+
+def test_sso_sign_in_after_expiry_sends_the_form_again(app, idp, superconn):
+    """A form sent just after the session expired continues after signing in with SSO again."""
+    import re
+    b = Browser(app)
+    sso_login(b, idp, groups=("g-adm",))
+    csrf = b.csrf_from("/apply/")
+    q(superconn, "UPDATE ui.session SET last_seen_at = now() - interval '1 day'")
+    r = b.post("/apply/apply", {"expected": ""}, csrf=csrf)
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+    resp, _ = answer(idp, start(b, stepup=False), groups=("g-adm",))
+    r = post_acs(b, resp)
+    m = re.search(r'content="0;url=(/stepup/resume\?id=[^"]*)"', b.text(r))
+    assert r.status_code == 200 and m, b.text(r)
+    r = b.get(m.group(1).replace("&amp;", "&"))
+    assert r.status_code == 200 and 'action="/apply/apply" data-resume' in b.text(r)
+
+
 def test_sso_user_has_no_password_or_mfa_pages(app, idp):
     b = Browser(app)
     sso_login(b, idp)
