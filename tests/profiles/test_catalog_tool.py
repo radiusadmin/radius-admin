@@ -43,6 +43,14 @@ def test_the_shipped_index_matches_the_profile_files():
     assert sorted(index(pathlib.Path(vendors.BUILTIN_DIR))["profiles"]) == vendors.builtin_ids()
 
 
+def test_the_tool_runs_without_flask():
+    """The release workflow runs the tool on a plain runner without the app's dependencies."""
+    code = ("import runpy, sys; sys.modules['flask'] = None; sys.argv = [sys.argv[1], 'check']; "
+            "runpy.run_path(sys.argv[0], run_name='__main__')")
+    r = subprocess.run([sys.executable, "-I", "-c", code, TOOL], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_a_changed_profile_needs_update(d):
     serial = index(d)["serial"]
     p = json.loads((d / "generic-rfc.json").read_text())
