@@ -1223,7 +1223,7 @@ meta refresh stays only inside `<noscript>`, so every page still works without J
   | SNMP test | `/switch-monitoring/test/<id>/status` (signed in) | `ui.snmp_test.done_at` set |
   | Session action (CoA), its own page | `/sessions/coa/<id>/status` (signed in) | `ui.coa_request.done_at` set (rows of the sessions page: section 24) |
   | Switch monitoring, Refresh now | `/switch-monitoring/refresh/status` (operator) | every switch has `ui.switch_status.polled_at` ≥ `refresh_requested_at`, or 3 min passed |
-  | Alerts, Send test alert | `/alerts/test/status` (admin) | a `test` alert opened at or after `test_requested_at`, or 2 min passed |
+  | Alerts, Send test alert | `/alerts/test/status` (admin) | `test_requested_at` cleared (the monitor clears it when it sends the alert, so a restart never sends it again), a `test` alert opened at or after it, or 2 min passed |
   | Device profiles, Check for profile updates | `/profiles/catalog/status` (admin) | `ui.profile_catalog.checked_at` ≥ `requested_at`, or 5 min passed (the panel then says the check did not finish; forgotten after 1 h) |
 
   "Results appear within a minute" and "This page refreshes by itself" are gone from these

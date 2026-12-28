@@ -342,14 +342,22 @@ def run_alerts(conn, cfg, key, profile, radius_state, portal_state=None, mfa_sta
     conn.commit()
 
 
-def run_alert_test(conn, key, last_seen):
+def run_alert_test(conn, key):
+    """Send a requested test alert once. The request is cleared when it is sent, so a restart of
+    this service (an update, a reboot) does not send it again."""
     settings = alerts.load_settings(conn)
     req = settings and settings["test_requested_at"]
-    if req is None or req == last_seen:
-        return last_seen
-    alerts.send_test(conn, settings, settings["test_requested_by"], smtp_password(key, settings))
+    if req is None:
+        return
+    # releases before 0.3.3 left the request in place after sending it
+    sent = db.query_one("SELECT EXISTS (SELECT 1 FROM ui.alert WHERE kind = 'test' AND opened_at >= %s) AS sent",
+                        (req,), conn=conn)["sent"]
+    if not sent:
+        alerts.send_test(conn, settings, settings["test_requested_by"], smtp_password(key, settings))
+    # a request made while this one was being sent stays
+    db.execute("UPDATE ui.alert_settings SET test_requested_at = NULL WHERE id = 1 AND test_requested_at = %s",
+               (req,), conn=conn)
     conn.commit()
-    return req
 
 
 def heartbeat(conn, radclient_note):
@@ -387,7 +395,6 @@ def loop(cfg, once=False):
     last_cycle = 0.0
     last_alerts = last_housekeep = last_beat = last_close = last_acct_ports = -1e9
     last_refresh_seen = None
-    last_test_seen = None
     radius_state = {}
     portal_state = {}
     mfa_state = {}
@@ -415,7 +422,7 @@ def loop(cfg, once=False):
                     last_cycle = started
                     audit.log_syslog("snmp poll: %d clients, %d reachable, %d port lists updated" % (n, ok, upd))
                     last_alerts = -1e9      # evaluate switch alerts right after a poll
-            last_test_seen = run_alert_test(conn, key, last_test_seen)
+            run_alert_test(conn, key)
             if now - last_alerts >= ALERT_EVERY or once:
                 run_alerts(conn, cfg, key, profile, radius_state, portal_state, mfa_state)
                 last_alerts = now
