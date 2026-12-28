@@ -18,6 +18,7 @@ withdraw it instead (removing one makes `check` fail).
 """
 import argparse
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -26,8 +27,19 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.normpath(os.path.join(HERE, "..", "..", "app"))
-sys.path.insert(0, APP)
-from radius_admin import vendors  # noqa: E402
+
+
+def _load_vendors():
+    """vendors.py by its path: importing the radius_admin package needs Flask, which the release
+    workflow's runner does not have. The parts used here need only the standard library."""
+    spec = importlib.util.spec_from_file_location(
+        "radius_admin_vendors", os.path.join(APP, "radius_admin", "vendors.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+vendors = _load_vendors()
 
 VERSION_RE = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
 

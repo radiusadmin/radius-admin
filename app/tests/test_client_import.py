@@ -375,7 +375,7 @@ def test_edit_dot1x_and_scope(browser, superconn, logged_in):
     cid = q(superconn, "SELECT id FROM ui.radius_client WHERE name='sw-1'")[0][0]
     form = {"name": "sw-1", "ipaddr": "192.0.2.1", "secret_mode": "keep", "nas_type": "cisco",
             "require_ma": "yes", "limit_proxy_state": "auto", "enabled": "1", "key_scope": "global",
-            "dot1x_ports": "gi1/0/1-12"}
+            "dot1x_ports_mode": "manual", "dot1x_ports": "gi1/0/1-12"}
     assert browser.post("/clients/%d/edit" % cid, form).status_code == 302
     assert q(superconn, "SELECT key_scope, dot1x_ports FROM ui.radius_client WHERE id=%s", (cid,)) == [("global", "gi1/0/1-12")]
     assert "global</strong> radius-server key" in browser.text(browser.get("/clients/%d/edit" % cid))

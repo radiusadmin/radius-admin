@@ -684,7 +684,7 @@ UI → RADIUS clients → **Import CSV** (operator or admin). Columns:
 without one the columns are read in that order and `key_scope` / `dot1x_ports` may be
 left off. `secret_type` is `plaintext`, `encrypted` or `none`; `key_scope` is `server`
 (per-server key), `global` (the switch uses its global `radius-server key`) or `none`
-(empty = none); `dot1x_ports` is free text kept for reference, e.g.
+(empty = none); `dot1x_ports` sets a manual port list (empty = detected automatically, §6.3), e.g.
 `gi1/0/1-20,gi1/0/23` (quoted or not: when it is the last column, unquoted commas are
 kept as part of the list). The client list shows the first two port groups and a
 "+N more" pop-up with the full list and port counts. A template is on the import page.
@@ -751,10 +751,15 @@ set `switch_nets` once. (The Catalyst 1300 web UI has
 this under SNMP → Views / Groups / Users; check the CLI syntax for your firmware.)
 
 Then in the UI: enter the username and both passphrases, tick **Enable switch
-monitoring**, Save (a first poll starts at once), and use **Test one switch**. With
-**Keep each client's 802.1X ports in sync** off, differences between the recorded port
-list (CSV) and the switch are only flagged ("Differs from switch"); with it on, the list
-is replaced by what the switch reports and each change is audited.
+monitoring**, Save (a first poll starts at once), and use **Test one switch**.
+**802.1X port lists.** Each client's list is **Automatic** by default: every poll copies the
+ports the switch reports (each change is audited). Where SNMP is off, or the device does not
+report its 802.1X ports, the list comes from RADIUS accounting instead: the ports with a wired
+session in the last 30 days, so ports nobody has used are missing. Choose **Manual** on the
+client's edit page to enter the list yourself; the service then leaves it alone, and the client
+list shows "Differs from switch" when SNMP reports other ports. After an upgrade from 0.3.2 or
+earlier, recorded lists of clients SNMP does not report on stay as manual lists; switch them to
+Automatic if you prefer the accounting list.
 
 Which clients are polled: tick **This is a switch** on a client's edit page, use the
 **Monitored devices** list on the Switch monitoring page to mark several at once, or set

@@ -25,7 +25,7 @@ AUTH_PROTOCOLS = ("SHA-256", "SHA-384", "SHA-512")
 
 def profile():
     return db.query_one("SELECT id, enabled, username, auth_protocol, priv_protocol, poll_minutes,"
-                        " auto_update_ports, refresh_requested_at, updated_at, updated_by, coa_port,"
+                        " refresh_requested_at, updated_at, updated_by, coa_port,"
                         " auth_pass_enc IS NOT NULL AS auth_set, priv_pass_enc IS NOT NULL AS priv_set"
                         " FROM ui.snmp_profile WHERE id = 1")
 
@@ -61,7 +61,6 @@ def index():
     form = dict(p)
     if request.method == "POST":
         form["enabled"] = form_bool("enabled")
-        form["auto_update_ports"] = form_bool("auto_update_ports")
         form["username"] = form_str("username", maxlen=64)
         form["auth_protocol"] = form_str("auth_protocol") or "SHA-256"
         auth_pass = request.form.get("auth_pass", "")
@@ -93,9 +92,9 @@ def index():
         if not errors:
             key = current_app.config["RA_DATA_KEY"]
             sets = ["enabled=%s", "username=%s", "auth_protocol=%s", "poll_minutes=%s",
-                    "auto_update_ports=%s", "updated_at=now()", "updated_by=%s"]
+                    "updated_at=now()", "updated_by=%s"]
             params = [form["enabled"], form["username"], form["auth_protocol"], form["poll_minutes"],
-                      form["auto_update_ports"], g.user["username"]]
+                      g.user["username"]]
             if auth_pass:
                 sets.append("auth_pass_enc=%s")
                 params.append(encrypt_pass(key, "auth", auth_pass))
@@ -105,8 +104,7 @@ def index():
             if form["enabled"]:
                 sets.append("refresh_requested_at=now()")
             db.execute("UPDATE ui.snmp_profile SET " + ", ".join(sets) + " WHERE id = 1", tuple(params))
-            changed = {k: form[k] for k in ("enabled", "username", "auth_protocol", "poll_minutes",
-                                            "auto_update_ports") if form[k] != p[k]}
+            changed = {k: form[k] for k in ("enabled", "username", "auth_protocol", "poll_minutes") if form[k] != p[k]}
             ev("snmp.settings", object_type="snmp_profile", object_id=1,
                detail={"changed": changed, "auth_pass_changed": bool(auth_pass),
                        "priv_pass_changed": bool(priv_pass)})

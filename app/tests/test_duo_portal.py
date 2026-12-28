@@ -377,6 +377,28 @@ def test_apply_with_a_duo_change_waits_longer(app, browser, superconn, logged_in
     assert worst < DEFAULTS["helper_duo_timeout"] < gunicorn and DEFAULTS["helper_duo_timeout"] < nginx
 
 
+def test_apply_mentions_duo_only_for_a_duo_change(browser, superconn, logged_in, idir):
+    """The Apply button names the Duo proxy (prompt and wait) only when the Duo configuration
+    changes: a certificate or directory change alone restarts FreeRADIUS, not the proxy."""
+    helper_of(browser).duo["installed"] = {"version": "6.8.1", "verified": "catalog"}
+    admin(browser, superconn, logged_in)
+    browser.post("/certificates/ocsp", {"mode": "on", "url": "http://ocsp.example.net/ocsp"},
+                 csrf_page="/certificates/")
+    page = browser.text(browser.get("/apply/"))                     # never applied, certificates file only
+    assert "Duo Authentication Proxy now?" not in page and "Applying…\"" in page
+    browser.post("/apply/apply", {}, csrf_page="/apply/")
+    browser.post("/certificates/ocsp", {"mode": "off", "url": ""}, csrf_page="/certificates/")
+    page = browser.text(browser.get("/apply/"))                     # certificates file changed
+    assert "Duo Authentication Proxy now?" not in page and "Applying…\"" in page
+    browser.post("/integrations/duo/settings", dict(SETTINGS_FORM, enabled="1"), csrf_page="/integrations/duo")
+    page = browser.text(browser.get("/apply/"))
+    assert "with Duo this can take a few minutes" in page and "and the Duo Authentication Proxy now?" in page
+    browser.post("/apply/apply", {}, csrf_page="/apply/")
+    browser.post("/certificates/ocsp", {"mode": "keep", "url": ""}, csrf_page="/certificates/")
+    page = browser.text(browser.get("/apply/"))                     # Duo enabled but its file unchanged
+    assert "can take a few minutes" not in page and "Duo Authentication Proxy now?" not in page
+
+
 def test_fips_mode_turns_duo_on_only_with_a_fips_capable_build(app, browser, superconn, logged_in, idir):
     """SPEC section 29.4: in FIPS mode Duo can be turned on only when the installed build was
     installed in FIPS mode and the signed catalog lists it as FIPS-capable."""

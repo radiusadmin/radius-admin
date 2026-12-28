@@ -41,7 +41,7 @@ PW = "Correct-Horse-Battery-9-Long"
 PAGES = [
     # (path, needs step-up, invalid form)
     ("/clients/new", False, {"name": "bad name", "ipaddr": "192.0.2.10", "transport": "udp",
-                             "radsec_peer_name": "", "dot1x_ports": "x" * 1200, "secret_mode": "manual",
+                             "radsec_peer_name": "", "dot1x_ports_mode": "manual", "dot1x_ports": "x" * 1200, "secret_mode": "manual",
                              "secret": "short", "require_ma": "auto", "limit_proxy_state": "auto",
                              "nas_type": "cisco", "key_scope": "server"}),
     ("/settings", True, {"admin_subnet": "not-a-subnet",

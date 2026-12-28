@@ -49,8 +49,10 @@
 {% endif %}
 {% endmacro %}
 
-{# 802.1X port list: first two groups as chips, the rest behind "+N more" (pop-up). #}
-{% macro ports(value, dlg_id, title, reported=none) %}
+{# 802.1X port list: first two groups as chips, the rest behind "+N more" (pop-up).
+   reported: what the switch reports, only for a manual list; source: snmp or accounting, only for
+   an automatic one (SPEC section 35). #}
+{% macro ports(value, dlg_id, title, reported=none, source=none) %}
 {%- set s = value|ports -%}
 {%- if not s.groups and reported is none -%}<span class="muted small">–</span>
 {%- elif not s.groups -%}<span class="muted small">–</span>{% if reported %} <button type="button" class="port-more" data-dialog-open="{{ dlg_id }}" aria-haspopup="dialog">switch: {{ (reported|ports).total }}</button>{% endif %}
@@ -71,7 +73,7 @@
     <ul class="port-grid">
       {%- for g in s.groups %}<li><span class="port-chip{{ ' port-chip-odd' if g.count is none else '' }}">{{ g.label }}</span>{% if g.count and g.count > 1 %}<span class="small muted"> {{ g.count }} ports</span>{% endif %}</li>{% endfor -%}
     </ul>
-    <p class="small muted">As recorded: <span class="mono">{{ value }}</span></p>
+    <p class="small muted">{% if source %}Set automatically {{ 'from the switch (SNMP)' if source == 'snmp' else 'from ports seen in RADIUS accounting' }}{% else %}Set manually{% endif %}: <span class="mono">{{ value }}</span></p>
     {% if reported is not none %}<p class="small{{ '' if same_ports(value or '', reported) else ' warn-text' }}">Switch reports (SNMP, port-control auto): <span class="mono">{{ reported or 'none' }}</span>{% if same_ports(value or '', reported) %} – matches.{% else %} – differs.{% endif %}</p>{% endif %}
   </form>
 </dialog>

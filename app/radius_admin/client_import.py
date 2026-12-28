@@ -20,12 +20,14 @@ import time
 from . import vendors
 
 from .crypto import constant_time_eq, random_token, sha256_hex
+from .ports import same_ports
 
 MAX_BYTES = 1024 * 1024
 MAX_ROWS = 5000
 MAX_DOT1X = 1000
 EXPIRY_SECONDS = 15 * 60
 REQUIRED_COLS = ("ip", "secret", "hostname", "secret_type")
+PORT_MODE_LABELS = {"auto": "automatic", "manual": "manual"}
 OPTIONAL_COLS = ("key_scope", "dot1x_ports", "is_switch", "vendor_profile")
 IGNORED_COLS = ()
 SECRET_TYPES = ("plaintext", "encrypted", "none")
@@ -240,7 +242,8 @@ def parse_csv(text, u, profile_ids=None):
 def plan(rows, existing, update_existing, new_require_ma, new_is_switch=False):
     """Match rows to existing clients and decide an action per row.
 
-    existing: list of DB rows (id, name, ipaddr, secret, enabled, key_status, key_scope, dot1x_ports).
+    existing: list of DB rows (id, name, ipaddr, secret, enabled, key_status, key_scope, dot1x_ports,
+    dot1x_ports_mode).
     Returns (items, errors). Items never expose secrets except via item["secret"] (used by execute)."""
     by_ip, by_name = {}, {}
     for c in existing:
@@ -260,7 +263,11 @@ def plan(rows, existing, update_existing, new_require_ma, new_is_switch=False):
             continue
         cur = a or b
         it = {"line": r["line"], "hostname": r["hostname"], "ip": r["ip"], "secret_type": r["secret_type"],
-              "key_scope": r["key_scope"], "dot1x_ports": r["dot1x_ports"], "is_switch": r.get("is_switch"),
+              "key_scope": r["key_scope"], "is_switch": r.get("is_switch"),
+              # a list in the file is a manual one; without it the monitor service keeps the list
+              # (SPEC section 35). None = leave the stored list alone.
+              "dot1x_ports_mode": "manual" if r["dot1x_ports"].strip() else "auto",
+              "dot1x_ports": r["dot1x_ports"] if r["dot1x_ports"].strip() else None,
               "vendor_profile": r.get("vendor_profile") or None,
               "warnings": [], "changes": [],
               "secret": None}
@@ -292,7 +299,13 @@ def plan(rows, existing, update_existing, new_require_ma, new_is_switch=False):
                     it["changes"].append("ip %s → %s" % (cur["ipaddr"], r["ip"]))
                 if cur["key_scope"] != r["key_scope"]:
                     it["changes"].append("key scope %s → %s" % (cur["key_scope"] or "–", r["key_scope"] or "–"))
-                if (cur["dot1x_ports"] or "") != r["dot1x_ports"]:
+                if (cur["dot1x_ports_mode"] == "auto" and it["dot1x_ports_mode"] == "manual"
+                        and same_ports(cur["dot1x_ports"], r["dot1x_ports"])):
+                    it["dot1x_ports_mode"], it["dot1x_ports"] = "auto", None    # same as detected: stays automatic
+                if it["dot1x_ports_mode"] != cur["dot1x_ports_mode"]:
+                    it["changes"].append("802.1X ports: %s → %s" % (
+                        PORT_MODE_LABELS[cur["dot1x_ports_mode"]], PORT_MODE_LABELS[it["dot1x_ports_mode"]]))
+                elif it["dot1x_ports"] is not None and cur["dot1x_ports"] != it["dot1x_ports"]:
                     it["changes"].append("802.1X ports")
                 if r.get("vendor_profile") is None:          # column empty or absent: keep
                     it["vendor_profile"] = cur.get("vendor_profile")
@@ -345,7 +358,8 @@ def plan(rows, existing, update_existing, new_require_ma, new_is_switch=False):
 def fingerprint(items, options):
     """Digest of what the preview showed (no secret values; only whether a secret changes)."""
     view = [{k: it.get(k) for k in ("line", "action", "id", "hostname", "ip", "key_status", "key_scope",
-                                     "dot1x_ports", "is_switch", "vendor_profile", "changes", "enabled")} | {"secret_change": it["secret"] is not None}
+                                     "dot1x_ports", "dot1x_ports_mode", "is_switch", "vendor_profile", "changes",
+                                     "enabled")} | {"secret_change": it["secret"] is not None}
             for it in items]
     return sha256_hex(json.dumps({"items": view, "options": options}, sort_keys=True))
 

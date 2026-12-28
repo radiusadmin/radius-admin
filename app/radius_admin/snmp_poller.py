@@ -3,8 +3,10 @@
 Runs as OS user radius-admin in its own systemd unit, the only radius-admin
 component allowed to send network traffic (UDP to the management subnet). It:
   * polls the RADIUS clients marked as switches over SNMPv3 (when enabled), stores
-    the result and per-port 802.1X state in ui.switch_status and, when enabled,
-    copies the detected 802.1X ports into ui.radius_client.dot1x_ports (audited);
+    the result and per-port 802.1X state in ui.switch_status;
+  * keeps the 802.1X port list of every client in automatic mode up to date
+    (ui.radius_client.dot1x_ports, audited): from SNMP, or from the ports seen in RADIUS
+    accounting where SNMP does not report them (SPEC section 35);
   * executes "test this switch" requests (ui.snmp_test) and CoA / Disconnect
     requests (ui.coa_request) queued by the web UI;
   * evaluates the alerts once a minute (alerts.py), including the second-factor provider's
@@ -24,8 +26,8 @@ import time
 from . import alerts, audit, coa, db, helper_client, services, vendors
 from .config import ConfigError, load_config
 from .crypto import DataKey, fips_status
-from .ports import same_ports
-from .snmp import Session, SnmpError, poll_switch, single_host
+from .ports import auto_source, is_port_name, same_ports
+from .snmp import Session, SnmpError, cli_port_name, compress_ports, poll_switch, single_host
 
 ACTOR = "system:snmp-poller"
 WORKERS = 8
@@ -34,6 +36,8 @@ ALERT_EVERY = 60    # seconds between alert evaluations
 HEARTBEAT_EVERY = 30   # the UI treats the service as stopped after 3 minutes without one
 HOUSEKEEP_EVERY = 3600
 CLOSE_SESSIONS_EVERY = 300  # seconds between passes over accounting records without a Stop
+ACCT_PORTS_EVERY = 300      # seconds between updates of port lists from accounting
+ACCT_PORTS_DAYS = 30        # a port without a session for this long leaves the list
 STALE_HOURS = 24            # interim updates stopped this long ago: the session has ended
 NOT_FOUND = "Session-Context-Not-Found"
 _stop = False
@@ -107,9 +111,57 @@ def poll_one(session, client, default_id=None, cat=None):
         return client, None, str(e)
 
 
+def store_ports(conn, client, ports, source):
+    """Save a detected port list on a client in automatic mode; True if the list changed.
+    The mode is checked again in the UPDATE: an operator may have switched it to manual."""
+    if client["dot1x_ports_mode"] != "auto" or same_ports(client["dot1x_ports"], ports):
+        return False
+    if not db.execute("UPDATE ui.radius_client SET dot1x_ports = %s, updated_at = now()"
+                      " WHERE id = %s AND dot1x_ports_mode = 'auto'", (ports, client["id"]), conn=conn):
+        return False
+    audit.write("client.dot1x_ports_auto", actor=ACTOR, object_type="radius_client", object_id=client["id"],
+                detail={"name": client["name"], "source": source, "from": client["dot1x_ports"], "to": ports},
+                conn=conn)
+    return True
+
+
+def sync_accounting_ports(conn, profile):
+    """Port lists of the automatic clients SNMP does not report on, from the wired sessions of
+    the last ACCT_PORTS_DAYS days. A client without any such session keeps its list. Returns
+    the number of lists changed."""
+    enabled = bool(profile and profile["enabled"])
+    clients = {}
+    for c in db.query("SELECT c.id, c.name, c.ipaddr, c.dot1x_ports, c.dot1x_ports_mode, c.vendor_profile,"
+                      " c.is_switch, s.dot1x_supported FROM ui.radius_client c"
+                      " LEFT JOIN ui.switch_status s ON s.client_id = c.id"
+                      " WHERE c.dot1x_ports_mode = 'auto' ORDER BY c.id", conn=conn):
+        host = single_host(c["ipaddr"])     # a network entry covers several devices: no list
+        if host is not None and auto_source(enabled, c["is_switch"], c["dot1x_supported"]) == "accounting":
+            clients[str(host)] = c
+    updated = 0
+    if clients:
+        seen = {}
+        for r in db.query("SELECT DISTINCT host(nasipaddress) AS nas, nasportid FROM radacct"
+                          " WHERE (acctstarttime > now() - make_interval(days => %s) OR acctstoptime IS NULL)"
+                          " AND coalesce(nasporttype, '') IN ('', 'Ethernet') AND nasportid IS NOT NULL"
+                          " ORDER BY 1, 2", (ACCT_PORTS_DAYS,), conn=conn):
+            if r["nas"] in clients and is_port_name(r["nasportid"]):
+                seen.setdefault(r["nas"], []).append(r["nasportid"])
+        if seen:
+            cat = vendors.catalog(conn)
+            default_id = vendors.load_default_id(conn, cat)
+            for nas, names in seen.items():
+                vp = client_profile(clients[nas], default_id, cat)
+                ports = compress_ports([cli_port_name(n, vp) for n in names])
+                updated += store_ports(conn, clients[nas], ports, "accounting")
+    conn.commit()
+    return updated
+
+
 def run_cycle(conn, key, profile):
     """Poll every client once. Returns (polled, reachable, ports_updated)."""
-    clients = db.query("SELECT id, name, ipaddr, dot1x_ports, vendor_profile FROM ui.radius_client WHERE is_switch"
+    clients = db.query("SELECT id, name, ipaddr, dot1x_ports, dot1x_ports_mode, vendor_profile"
+                       " FROM ui.radius_client WHERE is_switch"
                        " ORDER BY id", conn=conn)
     cat = vendors.catalog(conn)
     default_id = vendors.load_default_id(conn, cat)
@@ -123,21 +175,15 @@ def run_cycle(conn, key, profile):
         if st is None:
             continue
         reachable += 1
-        if (profile["auto_update_ports"] and st["dot1x_supported"]
-                and not same_ports(client["dot1x_ports"] or "", st["dot1x_ports"])):
-            db.execute("UPDATE ui.radius_client SET dot1x_ports = %s, updated_at = now() WHERE id = %s",
-                       (st["dot1x_ports"], client["id"]), conn=conn)
-            audit.write("client.dot1x_ports_auto", actor=ACTOR, object_type="radius_client",
-                        object_id=client["id"], detail={"name": client["name"],
-                                                        "from": client["dot1x_ports"] or "",
-                                                        "to": st["dot1x_ports"]}, conn=conn)
-            updated += 1
+        if st["dot1x_supported"]:
+            updated += store_ports(conn, client, st["dot1x_ports"], "snmp")
     conn.commit()
     return len(clients), reachable, updated
 
 
 def run_tests(conn, key, profile):
-    pending = db.query("SELECT t.id, t.client_id, c.name, c.ipaddr, c.dot1x_ports, c.vendor_profile FROM ui.snmp_test t"
+    pending = db.query("SELECT t.id, t.client_id, c.name, c.ipaddr, c.dot1x_ports, c.dot1x_ports_mode, c.is_switch,"
+                       " c.vendor_profile FROM ui.snmp_test t"
                        " JOIN ui.radius_client c ON c.id = t.client_id"
                        " WHERE t.done_at IS NULL ORDER BY t.id LIMIT 10", conn=conn)
     if not pending:
@@ -154,10 +200,12 @@ def run_tests(conn, key, profile):
     default_id = vendors.load_default_id(conn, cat)
     with session:
         for t in pending:
-            client = {"id": t["client_id"], "name": t["name"], "ipaddr": t["ipaddr"], "vendor_profile": t["vendor_profile"]}
+            client = dict(t, id=t["client_id"])
             _, st, err = poll_one(session, client, default_id, cat)
             if st is not None:
                 _save_status(conn, t["client_id"], st)
+                if auto_source(profile["enabled"], t["is_switch"], st["dot1x_supported"]) == "snmp":
+                    store_ports(conn, client, st["dot1x_ports"], "snmp")
                 msg = "%s answered: %s; 802.1X ports (auto): %s; %d RADIUS server(s)." % (
                     t["ipaddr"], st["sys_name"] or "(no name)", st["dot1x_ports"] or "none",
                     len(st["radius_servers"]))
@@ -337,7 +385,7 @@ def loop(cfg, once=False):
     key = DataKey.from_file(cfg["key_file"])
     conn = db.connect(cfg["db_dsn"])
     last_cycle = 0.0
-    last_alerts = last_housekeep = last_beat = last_close = -1e9
+    last_alerts = last_housekeep = last_beat = last_close = last_acct_ports = -1e9
     last_refresh_seen = None
     last_test_seen = None
     radius_state = {}
@@ -374,6 +422,9 @@ def loop(cfg, once=False):
             if now - last_close >= CLOSE_SESSIONS_EVERY or once:
                 close_stale_sessions(conn)
                 last_close = now
+            if now - last_acct_ports >= ACCT_PORTS_EVERY or once:
+                sync_accounting_ports(conn, profile)
+                last_acct_ports = now
             if now - last_housekeep >= HOUSEKEEP_EVERY:
                 housekeeping(conn)
                 last_housekeep = now

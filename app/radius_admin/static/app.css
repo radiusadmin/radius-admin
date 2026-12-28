@@ -444,6 +444,7 @@ label.check input { width: 1.05rem; height: 1.05rem; margin: 0; flex: none; acce
 .grid-2 label { font-weight: 600; font-size: .9rem; display: block; margin-bottom: .3rem; }
 .grid-2 > div > .field-error { min-height: 0; }
 .reveal-box { padding: .25rem 0 .25rem 1.5rem; }
+#ssid-box { padding-left: 0; } /* outside its fieldset: line up with the fields below */
 .js .reveal-box[hidden] { display: none; }
 textarea.code-edit { min-height: 22rem; line-height: 1.45; tab-size: 4; white-space: pre; }
 .filters { display: flex; gap: .5rem; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
