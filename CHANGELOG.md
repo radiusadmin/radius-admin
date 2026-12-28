@@ -16,6 +16,11 @@ release, so previews sort after it.
   choice is per client. After upgrading, clients whose switch reports its ports become automatic;
   other recorded lists stay as manual lists. RUNBOOK §6.3.
 
+### Fixed
+- **Test alerts are sent once.** After *Send test alert* had been used, the same test alert was
+  sent again by email and syslog each time the monitoring service started, so after every update
+  and reboot. Each click now sends one test alert.
+
 ## 0.3.2 - 2026-12-17
 
 ### Added
