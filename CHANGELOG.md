@@ -5,7 +5,7 @@ Each release has a section here. `main` builds are the stable releases (`0.2.0`)
 show the "Unreleased" section plus their commits. Bump `VERSION` on `dev` right after a
 release, so previews sort after it.
 
-## Unreleased
+## 0.3.3 - 2026-12-28
 
 ### Changed
 - **802.1X ports are detected automatically.** Each RADIUS client's 802.1X port list is now
