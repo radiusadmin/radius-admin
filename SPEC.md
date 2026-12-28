@@ -617,6 +617,8 @@ CSV columns (header row required, exact names, any order tolerated by name):
   or a 6th headerless field from older exports is accepted and ignored.
 - Revision 2 (2026-10-28, user): `dot1x_ports` is KEPT after all (column, UI, template,
   CSV 6th column as originally specified). The key_scope change above stands.
+- Revision 3 (2026-12-28): a `dot1x_ports` value makes the client's list manual, an empty one
+  automatic (§35).
 
 ## 12. Change (2026-10-28): read-only SNMPv3 switch monitoring
 
@@ -633,10 +635,10 @@ CSV columns (header row required, exact names, any order tolerated by name):
   answers key `switch_nets` / `install.sh --switch-nets`, default the admin subnet; runs without
   answers keep the installed unit's list). A send that systemd drops (EPERM) is reported as
   "not sent: <address> is outside the switch networks…" (`snmp.blocked_message`), for SNMP and CoA.
-  Polls only clients with `ui.radius_client.is_switch` (default false) that are a single address; optional auto-sync of `dot1x_ports` (audited,
-  actor `system:snmp-poller`), compared as port sets.
+  Polls only clients with `ui.radius_client.is_switch` (default false) that are a single address. Each poll updates the
+  `dot1x_ports` of clients in automatic mode (§35; `auto_update_ports` is no longer used).
 - UI: Switch monitoring page (admin + step-up; passphrases write-only), Refresh now and Test
-  (operator+), client list Switch column + "Differs from switch" badge, client edit status panel
+  (operator+), client list Switch column + "Differs from switch" badge (manual lists only, §35), client edit status panel
   with RADIUS counters. No config fetching (would need SNMP write access).
 - Switch flag: `is_switch` set from the client form, the bulk "Monitored devices" selector
   (`POST /switch-monitoring/devices`, admin + step-up, audited `snmp.devices`; unmarking deletes
@@ -2384,3 +2386,29 @@ the reason in the auth log.
 Limits: locking narrows where a copied MAC works; it does not stop someone who unplugs the device
 and uses its port (docs/SECURITY.md exception 3). Switches that report only IPv6 addresses
 (`NAS-IPv6-Address`) cannot be locked to.
+
+## 35. Change (2026-12-28): automatic and manual 802.1X port lists
+
+`ui.radius_client.dot1x_ports` stays informational (never used for authentication).
+`sql/108-dot1x-port-mode.sql` (additive) adds `dot1x_ports_mode` (`auto` | `manual`, default `auto`).
+
+- **Automatic.** The monitor service maintains the list. Source `snmp`: monitoring is on, the client
+  is marked as a switch and its last answer included the 802.1X MIB (ports with port-control auto;
+  written by a poll and by *Test one switch*; an unreachable switch keeps its last list). Otherwise
+  source `accounting`, every 5 minutes, monitoring on or off: the distinct `NAS-Port-Id` of sessions
+  from the client's address that started in the last 30 days or are open, `NAS-Port-Type` Ethernet or
+  absent, that name one interface (`ports.is_port_name`), renamed by the device profile's port-name
+  rules. Accounting shows only ports somebody has used. Network entries get no list, and a client
+  without any such session keeps the list it has. Lists are compared as port sets; a change is written
+  only while the mode is still `auto` and audited as `client.dot1x_ports_auto` (actor
+  `system:snmp-poller`; `source`, `from`, `to`).
+- **Manual.** The operator's text, never changed by the service. "Differs from switch" (client list)
+  and "Differs from the manual list" (edit page) appear only in this mode, and only with source `snmp`.
+- **Console.** Client form: *Automatic* / *Manual* (`dot1x_ports_mode`); a list posted with automatic
+  is ignored, and switching to automatic takes the last SNMP answer at once. CSV import: a
+  `dot1x_ports` value sets `manual`, except when it names the same ports as the existing automatic
+  list; an empty value sets `auto` and leaves the stored list for the service.
+- **Upgrade.** Once, when the column is added: clients with a recorded list and no SNMP source become
+  `manual`, all others `auto`. A recorded list that differs from the switch is therefore replaced at the
+  next poll; the audit entry keeps the old value. `ui.snmp_profile.auto_update_ports` is unused, kept
+  for rollback, and removed in a later release.
