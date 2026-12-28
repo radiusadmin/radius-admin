@@ -10,7 +10,7 @@
 {% if errors %}<div class="flash flash-error" role="alert"><p>Nothing was imported. Fix these problems and upload again:</p><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}{% if more %}<li>…and {{ more }} more</li>{% endif %}</ul></div>{% endif %}
 <form method="post" enctype="multipart/form-data" class="stack">
   {{ m.csrf() }}
-  <p>Columns: <span class="mono">ip,secret,hostname,secret_type,key_scope,dot1x_ports</span> (header row recommended; without one the columns are read in this order, and key_scope / dot1x_ports may be left off). <span class="mono">secret_type</span> is plaintext, encrypted or none; <span class="mono">key_scope</span> is server, global or none. Encrypted values are never stored; such clients are created disabled until a plaintext key is set. Up to 5000 rows, 1 MiB.</p>
+  <p>Columns: <span class="mono">ip,secret,hostname,secret_type,key_scope,dot1x_ports</span> (header row recommended; without one the columns are read in this order, and key_scope / dot1x_ports may be left off). <span class="mono">secret_type</span> is plaintext, encrypted or none; <span class="mono">key_scope</span> is server, global or none. <span class="mono">dot1x_ports</span> sets a manual 802.1X port list; leave it empty to have the ports detected automatically. Encrypted values are never stored; such clients are created disabled until a plaintext key is set. Up to 5000 rows, 1 MiB.</p>
   <label for="file">CSV file</label>
   <input id="file" name="file" type="file" accept=".csv,text/csv,text/plain" required>
   <fieldset><legend>Clients that already exist (same IP, or same hostname)</legend>

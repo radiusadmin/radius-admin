@@ -617,6 +617,8 @@ CSV columns (header row required, exact names, any order tolerated by name):
   or a 6th headerless field from older exports is accepted and ignored.
 - Revision 2 (2026-10-28, user): `dot1x_ports` is KEPT after all (column, UI, template,
   CSV 6th column as originally specified). The key_scope change above stands.
+- Revision 3 (2026-12-28): a `dot1x_ports` value makes the client's list manual, an empty one
+  automatic (§35).
 
 ## 12. Change (2026-10-28): read-only SNMPv3 switch monitoring
 
@@ -633,10 +635,10 @@ CSV columns (header row required, exact names, any order tolerated by name):
   answers key `switch_nets` / `install.sh --switch-nets`, default the admin subnet; runs without
   answers keep the installed unit's list). A send that systemd drops (EPERM) is reported as
   "not sent: <address> is outside the switch networks…" (`snmp.blocked_message`), for SNMP and CoA.
-  Polls only clients with `ui.radius_client.is_switch` (default false) that are a single address; optional auto-sync of `dot1x_ports` (audited,
-  actor `system:snmp-poller`), compared as port sets.
+  Polls only clients with `ui.radius_client.is_switch` (default false) that are a single address. Each poll updates the
+  `dot1x_ports` of clients in automatic mode (§35; `auto_update_ports` is no longer used).
 - UI: Switch monitoring page (admin + step-up; passphrases write-only), Refresh now and Test
-  (operator+), client list Switch column + "Differs from switch" badge, client edit status panel
+  (operator+), client list Switch column + "Differs from switch" badge (manual lists only, §35), client edit status panel
   with RADIUS counters. No config fetching (would need SNMP write access).
 - Switch flag: `is_switch` set from the client form, the bulk "Monitored devices" selector
   (`POST /switch-monitoring/devices`, admin + step-up, audited `snmp.devices`; unmarking deletes
@@ -1221,7 +1223,7 @@ meta refresh stays only inside `<noscript>`, so every page still works without J
   | SNMP test | `/switch-monitoring/test/<id>/status` (signed in) | `ui.snmp_test.done_at` set |
   | Session action (CoA), its own page | `/sessions/coa/<id>/status` (signed in) | `ui.coa_request.done_at` set (rows of the sessions page: section 24) |
   | Switch monitoring, Refresh now | `/switch-monitoring/refresh/status` (operator) | every switch has `ui.switch_status.polled_at` ≥ `refresh_requested_at`, or 3 min passed |
-  | Alerts, Send test alert | `/alerts/test/status` (admin) | a `test` alert opened at or after `test_requested_at`, or 2 min passed |
+  | Alerts, Send test alert | `/alerts/test/status` (admin) | `test_requested_at` cleared (the monitor clears it when it sends the alert, so a restart never sends it again), a `test` alert opened at or after it, or 2 min passed |
   | Device profiles, Check for profile updates | `/profiles/catalog/status` (admin) | `ui.profile_catalog.checked_at` ≥ `requested_at`, or 5 min passed (the panel then says the check did not finish; forgotten after 1 h) |
 
   "Results appear within a minute" and "This page refreshes by itself" are gone from these
@@ -1994,11 +1996,14 @@ unreachable). The portal pages that drive this follow.
   is on), the profile's commands or the generic text and the client count.
 - **Apply time.** Worst case of apply/rollback with a changed Duo file: lock 10 + validate 30 + 4 ×
   (restart 20 + wait 15) = 180 s. The app waits `helper_duo_timeout` (default 210 s; never less than
-  `helper_timeout`) for `apply` when the staged `provider-duo` differs from the applied copy, and for
-  `rollback` when a Duo configuration was applied or a Duo provider exists; otherwise
-  `helper_timeout` (120 s). gunicorn `--timeout 240`, nginx `proxy_read_timeout 240s`. The Apply
-  button's busy text says it can take a few minutes when providers are pending. No helper protocol
-  change.
+  `helper_timeout`) for `apply` when a staged `provider-duo`, `certificates` or `directory` file
+  differs from the applied copy (a certificate change may also reload the portal, a directory change
+  first logs in to the directory), and for `rollback` when a Duo configuration was applied or a Duo
+  provider exists; otherwise `helper_timeout` (120 s). gunicorn `--timeout 240`, nginx
+  `proxy_read_timeout 240s`. Only when the staged `provider-duo` differs from the applied copy does
+  the Apply button's confirmation name the Duo Authentication Proxy and its busy text say it can
+  take a few minutes; a certificate or directory change alone does not restart the proxy. No helper
+  protocol change.
 - **FIPS.** In FIPS mode the helper's `validate`/`apply`/`rollback` with a staged Duo file also
   require (`check_duo_fips`) that `<duo_dir>/.radius-admin` says `fips: true` (installed in FIPS
   mode) and that the verified catalog has an entry with that SHA-256, `fips: true`, not withdrawn;
@@ -2381,3 +2386,29 @@ the reason in the auth log.
 Limits: locking narrows where a copied MAC works; it does not stop someone who unplugs the device
 and uses its port (docs/SECURITY.md exception 3). Switches that report only IPv6 addresses
 (`NAS-IPv6-Address`) cannot be locked to.
+
+## 35. Change (2026-12-28): automatic and manual 802.1X port lists
+
+`ui.radius_client.dot1x_ports` stays informational (never used for authentication).
+`sql/108-dot1x-port-mode.sql` (additive) adds `dot1x_ports_mode` (`auto` | `manual`, default `auto`).
+
+- **Automatic.** The monitor service maintains the list. Source `snmp`: monitoring is on, the client
+  is marked as a switch and its last answer included the 802.1X MIB (ports with port-control auto;
+  written by a poll and by *Test one switch*; an unreachable switch keeps its last list). Otherwise
+  source `accounting`, every 5 minutes, monitoring on or off: the distinct `NAS-Port-Id` of sessions
+  from the client's address that started in the last 30 days or are open, `NAS-Port-Type` Ethernet or
+  absent, that name one interface (`ports.is_port_name`), renamed by the device profile's port-name
+  rules. Accounting shows only ports somebody has used. Network entries get no list, and a client
+  without any such session keeps the list it has. Lists are compared as port sets; a change is written
+  only while the mode is still `auto` and audited as `client.dot1x_ports_auto` (actor
+  `system:snmp-poller`; `source`, `from`, `to`).
+- **Manual.** The operator's text, never changed by the service. "Differs from switch" (client list)
+  and "Differs from the manual list" (edit page) appear only in this mode, and only with source `snmp`.
+- **Console.** Client form: *Automatic* / *Manual* (`dot1x_ports_mode`); a list posted with automatic
+  is ignored, and switching to automatic takes the last SNMP answer at once. CSV import: a
+  `dot1x_ports` value sets `manual`, except when it names the same ports as the existing automatic
+  list; an empty value sets `auto` and leaves the stored list for the service.
+- **Upgrade.** Once, when the column is added: clients with a recorded list and no SNMP source become
+  `manual`, all others `auto`. A recorded list that differs from the switch is therefore replaced at the
+  next poll; the audit entry keeps the old value. `ui.snmp_profile.auto_update_ports` is unused, kept
+  for rollback, and removed in a later release.

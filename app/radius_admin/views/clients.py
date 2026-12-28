@@ -8,6 +8,7 @@ from .. import db, vendors
 from ..crypto import generate_radius_secret
 from ..flashing import flash
 from ..listnav import list_url
+from ..ports import MODES, auto_source
 from ..security import cfg, login_required, role_required, stepup_required
 from ..services import (client_secret, client_secret_readable, get_settings, seal_client_secret, set_setting,
                         unlang)
@@ -68,12 +69,22 @@ def _get(cid):
 
 
 LIST_COLS = ("c.id, c.name, c.ipaddr, c.require_ma, c.limit_proxy_state, c.nas_type, c.description, c.enabled,"
-             " c.updated_at, c.key_status, c.key_scope, c.dot1x_ports, c.is_switch, c.transport, c.radsec_peer_name,"
-             " c.vendor_profile, c.coa_port,"
+             " c.updated_at, c.key_status, c.key_scope, c.dot1x_ports, c.dot1x_ports_mode, c.is_switch, c.transport,"
+             " c.radsec_peer_name, c.vendor_profile, c.coa_port,"
              " s.polled_at AS snmp_polled_at, s.reachable AS snmp_reachable, s.error AS snmp_error,"
              " s.sys_name AS snmp_sys_name, s.sys_descr AS snmp_sys_descr, s.dot1x_supported AS snmp_dot1x_supported,"
              " s.dot1x_ports AS snmp_dot1x_ports, s.radius_servers AS snmp_radius_servers")
 LIST_FROM = " FROM ui.radius_client c LEFT JOIN ui.switch_status s ON s.client_id = c.id"
+
+
+def _ports_source(client, status, snmp_enabled):
+    """"snmp" or "accounting": what keeps (or would keep) the client's port list up to date."""
+    return auto_source(snmp_enabled, client["is_switch"], bool(status and status["dot1x_supported"]))
+
+
+def _snmp_enabled():
+    r = db.query_one("SELECT enabled FROM ui.snmp_profile WHERE id = 1")
+    return bool(r and r["enabled"])
 
 
 @bp.route("/")
@@ -86,7 +97,9 @@ def index():
                         ("%" + q + "%",) * 5)
     else:
         rows = db.query("SELECT " + LIST_COLS + LIST_FROM + " ORDER BY c.name")
-    mon = db.query_one("SELECT enabled, auto_update_ports FROM ui.snmp_profile WHERE id = 1")
+    mon = db.query_one("SELECT enabled FROM ui.snmp_profile WHERE id = 1")
+    for c in rows:
+        c["ports_source"] = auto_source(mon and mon["enabled"], c["is_switch"], c["snmp_dot1x_supported"])
     return render_template("clients/index.html", clients=rows, q=q, key_labels=KEY_LABELS, mon=mon)
 
 
@@ -103,6 +116,7 @@ def _parse_form(existing=None):
         "enabled": form_bool("enabled"),
         "is_switch": form_bool("is_switch"),
         "key_scope": form_str("key_scope") or None,
+        "dot1x_ports_mode": form_str("dot1x_ports_mode") or "auto",
         "dot1x_ports": form_str("dot1x_ports", maxlen=2000),
         "transport": form_str("transport") or "udp",
         "radsec_peer_name": form_str("radsec_peer_name", maxlen=300),
@@ -138,7 +152,11 @@ def _parse_form(existing=None):
         errors["nas_type"] = "Choose a NAS type from the list."
     if data["key_scope"] not in (None, "server", "global"):
         errors["key_scope"] = "Choose server, global or none."
-    if len(data["dot1x_ports"]) > ci.MAX_DOT1X:
+    if data["dot1x_ports_mode"] not in MODES:
+        errors["dot1x_ports_mode"] = "Choose automatic or manual."
+    if data["dot1x_ports_mode"] != "manual":        # the monitor service keeps the list; what it has stays
+        data["dot1x_ports"] = (existing or {}).get("dot1x_ports") or ""
+    elif len(data["dot1x_ports"]) > ci.MAX_DOT1X:
         errors["dot1x_ports"] = "Use at most %d characters." % ci.MAX_DOT1X
     data["secret"] = None
     if data["transport"] == "radsec":
@@ -208,19 +226,19 @@ def new():
         if not errors:
             row = db.execute_returning(
                 "INSERT INTO ui.radius_client (name, ipaddr, secret, secret_enc, require_ma, limit_proxy_state,"
-                " nas_type, description, enabled, key_status, key_scope, dot1x_ports, is_switch,"
+                " nas_type, description, enabled, key_status, key_scope, dot1x_ports, dot1x_ports_mode, is_switch,"
                 " transport, radsec_peer_name, vendor_profile, coa_port)"
-                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'ok',%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'ok',%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (data["name"], data["ipaddr"]) + seal_client_secret(data["secret"]) + (data["require_ma"],
                  data["limit_proxy_state"], data["nas_type"], data["description"], data["enabled"],
-                 data["key_scope"], data["dot1x_ports"], data["is_switch"], data["transport"],
-                 data["radsec_peer_name"], data["vendor_profile"], data["coa_port"]))
+                 data["key_scope"], data["dot1x_ports"], data["dot1x_ports_mode"], data["is_switch"],
+                 data["transport"], data["radsec_peer_name"], data["vendor_profile"], data["coa_port"]))
             ev("client.create", object_type="radius_client", object_id=row["id"],
                detail={"name": data["name"], "ipaddr": data["ipaddr"], "require_ma": data["require_ma"],
                        "limit_proxy_state": data["limit_proxy_state"], "nas_type": data["nas_type"],
                        "enabled": data["enabled"], "secret_mode": mode, "transport": data["transport"],
                        "radsec_peer_name": data["radsec_peer_name"], "vendor_profile": data["vendor_profile"],
-                       "coa_port": data["coa_port"]})
+                       "coa_port": data["coa_port"], "dot1x_ports_mode": data["dot1x_ports_mode"]})
             if mode == "generate":
                 # The creator needs the generated secret once to configure the NAS.
                 flash("Client %s added. Apply changes to make it live." % data["name"], "success")
@@ -236,17 +254,23 @@ def new():
 @role_required("operator")
 def edit(cid):
     existing = _get(cid)
+    status = db.query_one("SELECT * FROM ui.switch_status WHERE client_id = %s", (cid,))
+    snmp_on = _snmp_enabled()
     errors, data = {}, dict(existing)
     if request.method == "POST":
         data, errors, mode = _parse_form(existing)
         data["id"] = cid
+        if data["dot1x_ports_mode"] == "auto" and _ports_source(data, status, snmp_on) == "snmp":
+            data["dot1x_ports"] = status["dot1x_ports"]     # known already: no wait for the next poll
         if not errors and db.query_one("SELECT 1 FROM ui.radius_client WHERE name=%s AND id<>%s",
                                        (data["name"], cid)):
             errors["name"] = "A client with this name already exists."
-        status = _secret_stepup(data, errors)
-        if status:
+        denied = _secret_stepup(data, errors)
+        if denied:
             return render_template("clients/form.html", c=data, errors=errors, is_new=False, mode=mode,
-                                   tristate=TRISTATE, nas_types=NAS_TYPES, key_labels=KEY_LABELS), status
+                                   status=status, ports=_port_rows(existing, status),
+                                   ports_source=_ports_source(data, status, snmp_on),
+                                   tristate=TRISTATE, nas_types=NAS_TYPES, key_labels=KEY_LABELS), denied
         if not errors:
             # a kept secret stays as stored (sealed, or plain until the next seal step)
             sec_sql, sec_args = ("secret=%s, secret_enc=%s, ", seal_client_secret(data["secret"])) \
@@ -257,11 +281,12 @@ def edit(cid):
                     cur.execute(
                         "UPDATE ui.radius_client SET name=%s, ipaddr=%s, " + sec_sql + "require_ma=%s,"
                         " limit_proxy_state=%s, nas_type=%s, description=%s, enabled=%s, key_status=%s,"
-                        " key_scope=%s, dot1x_ports=%s, is_switch=%s, transport=%s, radsec_peer_name=%s,"
+                        " key_scope=%s, dot1x_ports=%s, dot1x_ports_mode=%s, is_switch=%s, transport=%s, radsec_peer_name=%s,"
                         " vendor_profile=%s, coa_port=%s, updated_at=now() WHERE id=%s",
                         (data["name"], data["ipaddr"]) + sec_args + (data["require_ma"], data["limit_proxy_state"],
                          data["nas_type"], data["description"], data["enabled"], data["key_status"],
-                         data["key_scope"], data["dot1x_ports"], data["is_switch"], data["transport"],
+                         data["key_scope"], data["dot1x_ports"], data["dot1x_ports_mode"], data["is_switch"],
+                         data["transport"],
                          data["radsec_peer_name"], data["vendor_profile"], data["coa_port"], cid))
                     cur.execute("RELEASE SAVEPOINT client_edit")
             except psycopg2.errors.CheckViolation:
@@ -269,9 +294,12 @@ def edit(cid):
                 errors["enabled"] = KEY_NOT_USABLE % KEY_LABELS.get(data["key_status"], data["key_status"])
                 data["secret"] = None
                 return render_template("clients/form.html", c=data, errors=errors, is_new=False, mode=mode,
+                                       status=status, ports=_port_rows(existing, status),
+                                       ports_source=_ports_source(data, status, snmp_on),
                                        tristate=TRISTATE, nas_types=NAS_TYPES, key_labels=KEY_LABELS), 400
             changed = {k: data[k] for k in ("name", "ipaddr", "require_ma", "limit_proxy_state", "nas_type",
-                                             "description", "enabled", "key_status", "key_scope", "dot1x_ports", "is_switch",
+                                             "description", "enabled", "key_status", "key_scope", "dot1x_ports",
+                                             "dot1x_ports_mode", "is_switch",
                                              "transport", "radsec_peer_name", "vendor_profile", "coa_port")
                        if data[k] != existing[k]}
             ev("client.update", object_type="radius_client", object_id=cid,
@@ -282,9 +310,8 @@ def edit(cid):
                 return render_template("clients/secret.html", c=dict(data, id=cid),
                                        secret=data["secret"], generated=True)
             return redirect(list_url("clients.index"))
-    status = db.query_one("SELECT * FROM ui.switch_status WHERE client_id = %s", (cid,))
     return render_template("clients/form.html", c=data, errors=errors, is_new=False, status=status,
-                           ports=_port_rows(existing, status),
+                           ports=_port_rows(existing, status), ports_source=_ports_source(data, status, snmp_on),
                            tristate=TRISTATE, nas_types=NAS_TYPES, key_labels=KEY_LABELS), (400 if errors else 200)
 
 
@@ -433,7 +460,8 @@ def _import_options(form):
 
 def _existing_clients():
     rows = [dict(r) for r in db.query("SELECT id, name, ipaddr, secret, secret_enc, enabled, key_status, key_scope,"
-                                      " dot1x_ports, is_switch, vendor_profile FROM ui.radius_client ORDER BY id")]
+                                      " dot1x_ports, dot1x_ports_mode, is_switch, vendor_profile"
+                                      " FROM ui.radius_client ORDER BY id")]
     for r in rows:      # compared with the file's secrets; an unreadable one counts as different
         r["secret"] = client_secret(r)
         r.pop("secret_enc", None)
@@ -532,22 +560,27 @@ def import_confirm():
                 if it["action"] == "new":
                     cur.execute(
                         "INSERT INTO ui.radius_client (name, ipaddr, secret, secret_enc, require_ma, nas_type, enabled,"
-                        " key_status, key_scope, dot1x_ports, is_switch, vendor_profile)"
-                        " VALUES (%s,%s,%s,%s,%s,'other',%s,%s,%s,%s,%s,%s)",
+                        " key_status, key_scope, dot1x_ports, dot1x_ports_mode, is_switch, vendor_profile)"
+                        " VALUES (%s,%s,%s,%s,%s,'other',%s,%s,%s,%s,%s,%s,%s)",
                         (it["hostname"], it["ip"]) + seal_client_secret(it["secret"]) + (it["require_ma"], it["enabled"],
-                         it["key_status"], it["key_scope"], it["dot1x_ports"], it["is_switch"], it.get("vendor_profile")))
+                         it["key_status"], it["key_scope"], it["dot1x_ports"] or "", it["dot1x_ports_mode"],
+                         it["is_switch"], it.get("vendor_profile")))
                     created.append(it["hostname"])
                 elif it["action"] == "update":
                     if it["secret"] is not None:
-                        cur.execute("UPDATE ui.radius_client SET name=%s, ipaddr=%s, key_scope=%s, dot1x_ports=%s,"
+                        cur.execute("UPDATE ui.radius_client SET name=%s, ipaddr=%s, key_scope=%s,"
+                                    " dot1x_ports=coalesce(%s, dot1x_ports), dot1x_ports_mode=%s,"
                                     " is_switch=%s, vendor_profile=%s, secret=%s, secret_enc=%s, key_status='ok',"
                                     " updated_at=now() WHERE id=%s",
-                                    (it["hostname"], it["ip"], it["key_scope"], it["dot1x_ports"], it["is_switch"],
+                                    (it["hostname"], it["ip"], it["key_scope"], it["dot1x_ports"],
+                                     it["dot1x_ports_mode"], it["is_switch"],
                                      it.get("vendor_profile")) + seal_client_secret(it["secret"]) + (it["id"],))
                     else:
-                        cur.execute("UPDATE ui.radius_client SET name=%s, ipaddr=%s, key_scope=%s, dot1x_ports=%s,"
+                        cur.execute("UPDATE ui.radius_client SET name=%s, ipaddr=%s, key_scope=%s,"
+                                    " dot1x_ports=coalesce(%s, dot1x_ports), dot1x_ports_mode=%s,"
                                     " is_switch=%s, vendor_profile=%s, updated_at=now() WHERE id=%s",
-                                    (it["hostname"], it["ip"], it["key_scope"], it["dot1x_ports"], it["is_switch"],
+                                    (it["hostname"], it["ip"], it["key_scope"], it["dot1x_ports"],
+                                     it["dot1x_ports_mode"], it["is_switch"],
                                      it.get("vendor_profile"), it["id"]))
                     updated.append(it["hostname"])
             cur.execute("RELEASE SAVEPOINT client_import")

@@ -85,11 +85,20 @@
   </div>
   <p id="coa_port-hint" class="small muted">Where the device listens for disconnect / re-authenticate (RFC 5176 dynamic authorization). Leave empty for the device profile's port:{% for pid, label, pstatus in vendor_choices %} {{ label }} {{ vendor_profile(pid).coa.port }}{{ ';' if not loop.last else '.' }}{% endfor %}</p>
   </div>{# udp-box #}
-  <label for="dot1x_ports">802.1X ports</label>
+  {% set pm = c.dot1x_ports_mode or 'auto' %}
+  <fieldset>
+    <legend>802.1X ports</legend>
+    <label class="check"><input type="radio" name="dot1x_ports_mode" value="auto" {{ 'checked' if pm != 'manual' else '' }}> Automatic: from the switch (SNMP), or from RADIUS accounting where SNMP does not report them</label>
+    <label class="check"><input type="radio" name="dot1x_ports_mode" value="manual" data-reveals="ports-box" {{ 'checked' if pm == 'manual' else '' }}> Manual: enter the list yourself</label>
+    {{ m.field_error(errors, 'dot1x_ports_mode') }}
+    {% if pm != 'manual' and not is_new %}<p class="small">{% if c.dot1x_ports %}Current: {{ m.ports(c.dot1x_ports, 'ports-edit', c.name or '', none, ports_source) }}{% else %}<span class="muted">No ports detected yet.</span>{% endif %} <span class="muted">{% if ports_source == 'snmp' %}Reported by the switch over SNMP.{% else %}From wired sessions in RADIUS accounting (last 30 days), because SNMP does not report this device's ports. Ports nobody has used are missing.{% endif %}</span></p>{% endif %}
+  </fieldset>
+  <div id="ports-box" class="reveal-box">
+  <label for="dot1x_ports">Port list</label>
   <textarea id="dot1x_ports" name="dot1x_ports" rows="2" maxlength="1000" class="mono"{{ m.described(errors, 'dot1x_ports', True) }}>{{ c.dot1x_ports or '' }}</textarea>
-  <p id="dot1x_ports-hint" class="small muted">Informational, as exported from the switch, for example <span class="mono">gi1/0/1-20,gi1/0/23</span>. Up to 1000 characters.</p>
-  {% if c.dot1x_ports %}<p class="small">Current: {{ m.ports(c.dot1x_ports, 'ports-edit', c.name or '') }}</p>{% endif %}
+  <p id="dot1x_ports-hint" class="small muted">Used only with Manual. Informational, as exported from the switch, for example <span class="mono">gi1/0/1-20,gi1/0/23</span>. Up to 1000 characters.</p>
   {{ m.field_error(errors, 'dot1x_ports') }}
+  </div>
   <label for="description">Description</label>
   <input id="description" name="description" value="{{ c.description or '' }}" maxlength="200">
   <label class="check"><input type="checkbox" name="is_switch" value="1" {{ 'checked' if c.is_switch else '' }} aria-describedby="is_switch-hint"> This is a switch (include in SNMP monitoring)</label>
@@ -111,7 +120,7 @@
     <dt>Model</dt><dd>{{ status.sys_descr or '–' }}</dd>
     {% if status.uptime_seconds is not none %}{% set days = status.uptime_seconds // 86400 %}<dt>Uptime</dt><dd>{{ days }} day{{ "" if days == 1 else "s" }}</dd>{% endif %}
     <dt>802.1X ports</dt><dd>{% if status.dot1x_supported %}<span class="mono">{{ status.dot1x_ports or 'none' }}</span>
-      {% if not same_ports(c.dot1x_ports or '', status.dot1x_ports) %} <span class="tag tag-warn">Differs from the recorded list</span>{% endif %}
+      {% if c.dot1x_ports_mode == 'manual' and ports_source == 'snmp' and not same_ports(c.dot1x_ports or '', status.dot1x_ports) %} <span class="tag tag-warn">Differs from the manual list</span>{% endif %}
       {% else %}<span class="muted">not reported: the device does not offer the IEEE 802.1X MIB over SNMP (common on access points, controllers and some switches). Its system and RADIUS server details are still polled.</span>{% endif %}</dd>
     <dt>Polled</dt><dd>{{ status.polled_at|dt }}</dd>
   </dl>

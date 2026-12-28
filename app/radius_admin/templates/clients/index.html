@@ -38,9 +38,10 @@
       {% elif has_role('admin') %}<a href="{{ url_for('clients.reveal', cid=c.id) }}" class="mask" aria-label="Reveal secret for {{ c.name }}">••••••••</a>{% else %}<span class="mask" aria-label="hidden">••••••••</span>{% endif %}
       {% if c.key_scope == 'global' %}<span class="cell-sub"><span class="tag tag-muted" title="The switch has no per-server key and uses its global radius-server key. Rotating it on the switch changes the key for every RADIUS server configured there.">Global key</span></span>{% endif %}</td>
     {% endif %}
-    {% set reported = c.snmp_dot1x_ports if (c.is_switch and c.snmp_reachable and c.snmp_dot1x_supported) else none %}
-    <td class="ports-cell">{{ m.ports(c.dot1x_ports, 'ports-%d' % c.id, c.name, reported) }}
-      {% if reported is not none and not same_ports(c.dot1x_ports or '', reported) %}<span class="cell-sub"><span class="tag tag-warn" title="The switch reports 802.1X (port-control auto) on: {{ reported or 'no ports' }}">Differs from switch</span></span>{% endif %}</td>
+    {% set manual = c.dot1x_ports_mode == 'manual' %}
+    {% set reported = c.snmp_dot1x_ports if (manual and c.ports_source == 'snmp' and c.snmp_reachable) else none %}
+    <td class="ports-cell">{{ m.ports(c.dot1x_ports, 'ports-%d' % c.id, c.name, reported, none if manual else c.ports_source) }}
+      {% if reported is not none and not same_ports(c.dot1x_ports or '', reported) %}<span class="cell-sub"><span class="tag tag-warn" title="This list is set manually. The switch reports 802.1X (port-control auto) on: {{ reported or 'no ports' }}">Differs from switch</span></span>{% endif %}</td>
     {% if mon and mon.enabled %}<td class="switch-cell">{% if not c.is_switch %}<span class="muted small" title="Not marked as a switch: not polled">Not monitored</span>
       {% elif c.snmp_polled_at is none %}<span class="tag tag-muted" title="Not polled yet">Pending</span>
       {% elif c.snmp_reachable %}<span class="tag tag-ok" title="{{ c.snmp_sys_descr }} · polled {{ c.snmp_polled_at|dt }}">Up</span>
