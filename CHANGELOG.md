@@ -5,6 +5,17 @@ Each release has a section here. `main` builds are the stable releases (`0.2.0`)
 show the "Unreleased" section plus their commits. Bump `VERSION` on `dev` right after a
 release, so previews sort after it.
 
+## Unreleased
+
+### Changed
+- **802.1X ports are detected automatically.** Each RADIUS client's 802.1X port list is now
+  automatic by default: read from the switch over SNMP, or, where SNMP is off or does not report
+  the ports, taken from the wired sessions in RADIUS accounting. An operator can choose *Manual* on
+  the client's edit page and enter the list instead. "Differs from switch" is shown only for manual
+  lists. The *Keep each client's 802.1X ports in sync* option on Switch monitoring is gone; the
+  choice is per client. After upgrading, clients whose switch reports its ports become automatic;
+  other recorded lists stay as manual lists. RUNBOOK §6.3.
+
 ## 0.3.2 - 2026-12-17
 
 ### Added

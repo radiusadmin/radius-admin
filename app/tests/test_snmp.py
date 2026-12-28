@@ -137,12 +137,11 @@ def snmpd(tmp_path_factory):
         pass
 
 
-def _set_profile(superconn, app, user="radmon", auth="AuthPass-Test-1", priv="PrivPass-Test-2", auto=False):
+def _set_profile(superconn, app, user="radmon", auth="AuthPass-Test-1", priv="PrivPass-Test-2"):
     from radius_admin.snmp_poller import encrypt_pass
     key = app.config["RA_DATA_KEY"]
-    q(superconn, "UPDATE ui.snmp_profile SET enabled=true, username=%s, auth_pass_enc=%s, priv_pass_enc=%s,"
-                 " auto_update_ports=%s WHERE id=1",
-      (user, psycopg2.Binary(encrypt_pass(key, "auth", auth)), psycopg2.Binary(encrypt_pass(key, "priv", priv)), auto))
+    q(superconn, "UPDATE ui.snmp_profile SET enabled=true, username=%s, auth_pass_enc=%s, priv_pass_enc=%s WHERE id=1",
+      (user, psycopg2.Binary(encrypt_pass(key, "auth", auth)), psycopg2.Binary(encrypt_pass(key, "priv", priv))))
 
 
 def test_poller_cycle_against_agent(app, superconn, snmpd):
@@ -186,7 +185,7 @@ def test_poller_wrong_credentials(app, superconn, snmpd):
 
 def test_auto_update_ports_audited(app, superconn, monkeypatch):
     from radius_admin import snmp_poller, db
-    _set_profile(superconn, app, auto=True)
+    _set_profile(superconn, app)      # automatic is the default: nothing to turn on
     q(superconn, "INSERT INTO ui.radius_client (name, ipaddr, secret, dot1x_ports) VALUES"
                  " ('sw9','192.0.2.9','Plaintext-Key-0001-abcdef','gi1/0/1-2'),"
                  " ('sw2','192.0.2.2','Plaintext-Key-0002-abcdef','gi1/0/4,gi1/0/5,gi1/0/8')")
@@ -275,9 +274,9 @@ def test_test_page_blocked_hint(app, browser, superconn, logged_in):
 
 def test_client_list_shows_status_and_mismatch(app, browser, superconn, logged_in):
     q(superconn, "UPDATE ui.snmp_profile SET enabled=true")
-    q(superconn, "INSERT INTO ui.radius_client (name, ipaddr, secret, dot1x_ports, is_switch) VALUES"
-                 " ('sw9','192.0.2.9','Plaintext-Key-0001-abcdef','gi1/0/1-2',true),"
-                 " ('sw8','192.0.2.8','Plaintext-Key-0002-abcdef','',true)")
+    q(superconn, "INSERT INTO ui.radius_client (name, ipaddr, secret, dot1x_ports, is_switch, dot1x_ports_mode) VALUES"
+                 " ('sw9','192.0.2.9','Plaintext-Key-0001-abcdef','gi1/0/1-2',true,'manual'),"
+                 " ('sw8','192.0.2.8','Plaintext-Key-0002-abcdef','',true,'auto')")
     q(superconn, "INSERT INTO ui.switch_status (client_id, reachable, sys_name, dot1x_supported, dot1x_ports, radius_servers)"
                  " VALUES (1, true, 'SW-ACCESS-09', true, 'gi1/0/4-5,gi1/0/8', '[{\"address\":\"192.0.2.5\",\"bad_authenticators\":4}]'),"
                  " (2, false, '', false, '', '[]')")
@@ -285,6 +284,15 @@ def test_client_list_shows_status_and_mismatch(app, browser, superconn, logged_i
     t = browser.text(browser.get("/clients/"))
     assert "Differs from switch" in t and "SW-ACCESS-09" in t and "No answer" in t and "Bad authenticators" in t
     assert "Switch reports (SNMP, port-control auto)" in t
+    # monitoring off: the stored answer is old, nothing to compare with
+    q(superconn, "UPDATE ui.snmp_profile SET enabled=false")
+    assert "Differs from switch" not in browser.text(browser.get("/clients/"))
+    # an automatic list never carries the flag, also between a poll and the next update
+    q(superconn, "UPDATE ui.snmp_profile SET enabled=true")
+    q(superconn, "UPDATE ui.radius_client SET dot1x_ports_mode='auto'")
+    t = browser.text(browser.get("/clients/"))
+    assert "Differs from switch" not in t and "Switch reports (SNMP" not in t
+    assert "Set automatically from the switch (SNMP)" in t
 
 
 def test_switch_flag_form_and_import(app, browser, superconn, logged_in):
