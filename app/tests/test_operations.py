@@ -744,6 +744,48 @@ def test_alert_settings_admin(app, browser, superconn, logged_in):
     assert q(superconn, "SELECT test_requested_by FROM ui.alert_settings")[0][0] == "admin1"
 
 
+@pytest.fixture
+def monitor_start(app, monkeypatch, syslog_lines):
+    """Start the monitor service's loop for one pass: every call is a service restart."""
+    from radius_admin import snmp_poller
+    monkeypatch.setattr(snmp_poller.DataKey, "from_file", lambda path: app.config["RA_DATA_KEY"])
+    monkeypatch.setattr(snmp_poller, "coa_tool", lambda cfg: (None, None, "not needed here"))
+    monkeypatch.setattr(snmp_poller, "run_alerts", lambda *a, **k: None)
+
+    def start():
+        snmp_poller.loop({"db_dsn": APP_DSN, "key_file": "unused"}, once=True)
+        assert not [ln for ln in syslog_lines if "error" in ln], syslog_lines
+    return start
+
+
+def _tests_sent(superconn):
+    return q(superconn, "SELECT count(*) FROM ui.alert WHERE kind = 'test'")[0][0]
+
+
+def test_restart_does_not_send_the_test_alert_again(app, browser, superconn, logged_in, monitor_start):
+    monitor_start()
+    assert _tests_sent(superconn) == 0                  # nobody asked for one
+    logged_in("admin")
+    for wanted in (1, 2):                               # each click sends exactly one
+        browser.post("/alerts/test", {}, csrf_page="/alerts/")
+        assert browser.get("/alerts/test/status").get_json() == {"done": False}
+        for _ in range(3):
+            monitor_start()
+            assert _tests_sent(superconn) == wanted
+        assert browser.get("/alerts/test/status").get_json() == {"done": True}
+
+
+def test_restart_after_upgrade_ignores_a_test_alert_already_sent(app, superconn, monitor_start):
+    """Before 0.3.3 the request stayed in the settings after it was sent."""
+    q(superconn, "UPDATE ui.alert_settings SET test_requested_at = now() - interval '30 days',"
+                 " test_requested_by = 'admin1'")
+    q(superconn, "INSERT INTO ui.alert (kind, state, message, opened_at, resolved_at) VALUES"
+                 " ('test', 'resolved', 'Test alert', now() - interval '30 days' + interval '2 seconds', now())")
+    monitor_start()
+    assert _tests_sent(superconn) == 1
+    assert q(superconn, "SELECT test_requested_at FROM ui.alert_settings")[0][0] is None
+
+
 def test_monitor_heartbeat_and_housekeeping(app, superconn):
     from radius_admin import db, snmp_poller
     q(superconn, "INSERT INTO mab_pending (mac, last_seen) VALUES ('00-1B-0C-00-00-0B', now() - interval '31 days'),"
